@@ -52,7 +52,7 @@
     "@electric-sql/pglite-pgvector": "0.0.18",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@vercel/blob": "^2.9.0",
-    "@vercel/board": "^0.52.0",
+    "@vercel/board": "^0.57.0",
     "ai": "^7.0.184",
     "cheerio": "^1.2.0",
     "commander": "^15.1.0",

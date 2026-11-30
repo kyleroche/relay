@@ -18,7 +18,7 @@
     "@electric-sql/pglite": "0.5.17",
     "@electric-sql/pglite-pgvector": "0.0.18",
     "@vercel/blob": "^2.9.0",
-    "@vercel/board": "^0.52.0",
+    "@vercel/board": "^0.57.0",
     "ai": "^7.0.184",
     "cheerio": "^1.2.0",
     "jose": "^6.2.18",
