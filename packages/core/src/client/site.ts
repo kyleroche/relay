@@ -5,7 +5,7 @@
  * and where it came from (`source`), so `openHarness` can refresh it before it lapses. The environment overrides the
  * site and token (RELAY_SITE, RELAY_TOKEN) for CI and tests. Nothing else is read or written here.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { normalizeSite } from "./http.ts";
@@ -36,6 +36,23 @@ function readJson(path: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * Replace a file in one step (a temporary file beside it, then a rename): several relay processes read these files
+ * while one of them writes, and a reader that caught a truncated credentials.json would see a machine with no token.
+ */
+function writeFileAtomic(path: string, data: string, mode?: number): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, data, mode === undefined ? {} : { mode });
+  if (mode !== undefined) {
+    try {
+      chmodSync(tmp, mode);
+    } catch {
+      /* best effort on filesystems without modes */
+    }
+  }
+  renameSync(tmp, path);
 }
 
 const strOf = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
@@ -93,9 +110,11 @@ export function writeSiteConfig(input: { site: string | null; token?: SiteCreden
   const kp = credentialsPath(home);
   mkdirSync(join(cp, ".."), { recursive: true });
   const cfg = readJson(cp);
+  const before = cfg.site;
   if (input.site === null) delete cfg.site;
   else cfg.site = normalizeSite(input.site);
-  writeFileSync(cp, JSON.stringify(cfg, null, 2) + "\n");
+  // config.json is the file people edit and other commands write: a token renewal, which changes nothing in it, leaves it alone
+  if (cfg.site !== before || !existsSync(cp)) writeFileAtomic(cp, JSON.stringify(cfg, null, 2) + "\n");
   if (input.token !== undefined) {
     const creds = readJson(kp);
     for (const k of ["token", "refresh_token", "expires_at", "source", "token_name"]) delete creds[k];
@@ -107,12 +126,7 @@ export function writeSiteConfig(input: { site: string | null; token?: SiteCreden
       creds.source = c.source ?? "manual";
       if (c.tokenName) creds.token_name = c.tokenName;
     }
-    writeFileSync(kp, JSON.stringify(creds, null, 2) + "\n", { mode: 0o600 });
-    try {
-      chmodSync(kp, 0o600);
-    } catch {
-      /* best effort on filesystems without modes */
-    }
+    writeFileAtomic(kp, JSON.stringify(creds, null, 2) + "\n", 0o600);
   }
   return { configPath: cp, credentialsPath: kp };
 }

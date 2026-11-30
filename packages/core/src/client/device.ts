@@ -38,10 +38,17 @@ export class OAuthClientError extends Error {
 
 const defaultFetch: HttpFetch = (u, i) => fetch(u, i);
 
+/**
+ * How long one request to the token endpoint may take. A refresh runs under the credential lock (harness.ts), and
+ * that lock is treated as abandoned a few seconds after this, so a hung site holds each waiting process up for a
+ * bounded time instead of for ever.
+ */
+export const TOKEN_REQUEST_TIMEOUT_MS = 10_000;
+
 async function post(fetchImpl: HttpFetch, url: string, body: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const form = new URLSearchParams();
   for (const [k, v] of Object.entries(body)) if (v !== undefined && v !== "") form.set(k, v);
-  const res = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "user-agent": "relay-cli" }, body: form.toString() });
+  const res = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "user-agent": "relay-cli" }, body: form.toString(), signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS) });
   const text = await res.text();
   let json: Record<string, unknown> = {};
   try {
