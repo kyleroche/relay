@@ -25,7 +25,7 @@ export const CLOUD_CLAUDE_CODE_PACKAGE = "@anthropic-ai/claude-code";
  * Bump it deliberately, in a change of its own, after reading what changed: the sandbox runs whatever this names
  * with the gateway's key at its firewall, and an unpinned install would run whatever was published last.
  */
-export const CLOUD_CLAUDE_CODE_VERSION = "2.1.331";
+export const CLOUD_CLAUDE_CODE_VERSION = "2.1.332";
 /** Vercel's own image: Node 24, git and the GitHub CLI are in it, which the plan's first commands check. */
 export const CLOUD_IMAGE = "vercel/sandbox/universal";
 export const CLOUD_VCPUS = 2;

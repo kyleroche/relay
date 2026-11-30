@@ -14,16 +14,16 @@
   },
   "dependencies": {
     "@relay/core": "workspace:*",
-    "ai": "^7.0.176",
-    "eve": "^1.4.0",
+    "ai": "^7.0.184",
+    "eve": "^1.6.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@relay/mcp": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=24"
