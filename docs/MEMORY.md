@@ -260,6 +260,16 @@ it at `<site>/activate` (or a bot approves it over the API), and the CLI stores 
 with no approval; `--token <t>` pastes a token from `/access`. `relay setup` checks the site answers and accepts the
 credential before saving (`--yes` saves anyway). `docs/INTEGRATIONS.md` has the flows.
 
+Every relay process on the machine shares that one credential: commands, the session hooks, the MCP server of each
+open session. A renewal replaces the refresh token, so they renew one at a time: a process takes the lock file
+`credentials.json.lock`, reads the credential again, and uses the pair another process stored a moment ago instead
+of asking for its own. When a renewal fails, the message says which kind it was. `<site> refused to renew this machine's
+token (invalid_grant: …)` means the grant is gone (its refresh token was revoked, it went 90 days unused, or the
+site's reuse detection cut it) and `relay setup --site <site>` approves the machine again. `the site token could not
+be renewed just now (…)` means the site was unreachable or failed on its side; the stored credential is unchanged and
+the next command tries again, so there is nothing to approve. `docs/SECURITY.md`
+("Refresh rotation: what counts as reuse") has the site's side.
+
 With a site configured, `openHarness()` hands every command a `RelayClient` over HTTPS (`packages/core/src/client/`,
 `httpClient`) instead of one over the database (`localClient`): `relay feed`, `relay usage`, `relay recall`, `relay
 brief`, `relay decide`, `relay prefer`, `relay memory history`, `relay token`, `relay invite` and the session hooks

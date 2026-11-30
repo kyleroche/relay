@@ -524,7 +524,7 @@ covered by `packages/core/test/oauth.test.ts`; the routes under `apps/web/app/oa
 | Kind | Where it lives | Lifetime | Rotation |
 |---|---|---|---|
 | access token (`rly_…`) | a row in `tokens` named `oauth:<client name>`, SHA-256 only, with `expires_at` and `client_id` | **24 hours** | replaced on every refresh; the old one is revoked when the new one is minted |
-| refresh token (`rrt_…`) | `oauth_refresh_tokens`, SHA-256 only, linked to its access token | **90 days** | single use: each refresh issues a new pair and marks the old refresh token used; **using an old one again revokes the whole lineage** (every descendant and their access tokens) and writes `access.revoked` |
+| refresh token (`rrt_…`) | `oauth_refresh_tokens`, SHA-256 only, linked to its access token | **90 days** | single use: each refresh issues a new pair and marks the old refresh token used; **using an old one again revokes the whole lineage** (every descendant and their access tokens) and writes `access.revoked`. The one exception is the token the last rotation replaced, one more time (below) |
 | authorization code (`rac_…`) | `oauth_codes`, SHA-256, bound to the client, redirect URI and PKCE challenge | 10 minutes, one use | a second exchange fails and the code stays spent (a wrong `code_verifier` also spends it) |
 | device code (`rdc_…`) | `oauth_device_codes`, SHA-256, with the `RLAY-XXXX` user code | 15 minutes, one redemption | polling faster than `interval` answers `slow_down` |
 | invite code (`rin_…`) | `invites`, SHA-256, with `uses_left` | what `--expires` says (default 24 h), `--uses` redemptions (default 1) | spent atomically; revocable by id or name |
@@ -607,6 +607,55 @@ then approve devices and mint invites. Every request and decision is a feed row 
 - Rotating `RELAY_SESSION_SECRET` signs every browser session out and makes the sealed GitHub App key unreadable;
   it does not touch tokens, which live in the database by hash.
 - A reused refresh token revokes its lineage automatically; the holder sees `invalid_grant` and must be approved again.
+
+### Refresh rotation: what counts as reuse
+
+Reuse detection is there to catch a refresh token that two parties hold. It must not fire on a client that did nothing
+wrong, because the only way back is a person approving the machine again. That happened: a grant listed two scopes a
+later release retired, its first refresh spent the token and then failed while minting, and the client's next try
+looked like a replay. Three rules keep detection to real reuse (`exchangeToken` in
+`packages/core/src/oauth/server.ts`):
+
+- **A refresh is one transaction, under a lock per client.** The old refresh token is marked used, its access token
+  revoked and the new pair written together or not at all, so a failure on the way leaves the token unspent and the
+  client's next try is a first use. Every decision about a client's refresh tokens (rotate, honour again, revoke the
+  lineage) is made inside that transaction after taking the lock, so two requests never decide from rows the other is
+  changing.
+- **A scope retired since the grant was given is dropped, not fatal.** A refresh carries on with the grant's scopes
+  that still exist, and the new pair is stored with only those. A grant with none left answers `invalid_grant`
+  before anything is spent. A refresh never adds a scope.
+- **The token the last rotation replaced is honoured one more time**, while the pair that rotation minted has not been
+  rotated: within 30 seconds whatever happened (`REFRESH_REUSE_GRACE_SECONDS`; two processes of one client
+  refreshing at the same moment), and after that only while that pair's access token has never been presented (the
+  answer was lost, so nobody holds it). The second presentation gets a pair of its own and writes an
+  `access.granted` row with `via: refresh_replay`. A third is reuse. When the grant next rotates along one of the
+  two pairs, the other is revoked with its access token. If a revoked pair is presented after that, the grant was in
+  two hands, and every branch is revoked (`access.revoked`, `reason: refresh_reuse`, `via: revoked_branch`).
+
+Everything else is reuse and revokes the lineage as before, with `access.revoked`: a used refresh token whose
+successor has been rotated, whenever it arrives, and one presented after the 30 seconds when its successor's access
+token is in use.
+
+What the exception costs. Someone who holds a copy of the current refresh token and presents it close to the rightful
+client's rotation (within 30 seconds either way, or before the rightful client has used its new access token) gets a
+working pair without tripping the detector at that moment. It is not invisible: the `refresh_replay` row is in the
+feed. The two pairs cannot both go on: when either is rotated the other is revoked, and when the other's holder next
+refreshes, the whole grant is revoked. A copy that is used for its 24 hours and never refreshed is caught only by that
+feed row. Outside that window nothing changed.
+
+Two limits. A token revoked by hand (`POST /oauth/revoke`) and then presented is treated like a pair cut at a
+rotation: if a second pair from the same parent is still alive, it is revoked too. With one branch, which is every
+grant outside the moments after a replay, there is nothing else to revoke. And the per-client lock is a Postgres
+advisory lock; the tests run it on PGlite, which has one connection, so the behaviour under real concurrent
+connections is reasoned from Postgres's rules, not exercised by a test.
+
+On the client, `relay` keeps to one refresh at a time per machine: every process that shares
+`~/.harness/credentials.json` (commands, hooks, the MCP bridge) takes a lock file beside it, reads the file again
+under the lock, and uses the pair another process stored instead of spending the refresh token a second time. The
+token request gives up after 10 seconds and a lock older than 15 seconds is removed by the next waiter, so a process
+that died holding it blocks nobody for long. The file is replaced in one step, so no reader sees half of it. A refresh
+the site refuses (`invalid_grant`) tells the person to approve the machine again; one the site could not answer (a
+network error, a 5xx, a 429) says so and leaves the stored credential alone.
 
 ### GitHub App
 

@@ -306,10 +306,48 @@ export async function getRefreshToken(db: Db, token: string): Promise<RefreshTok
   return r[0] ? toRefresh(r[0]) : undefined;
 }
 
-/** Rotation: mark used exactly once. False when it was already used (replay) or revoked. */
-export async function useRefreshToken(db: Db, tokenHash: string): Promise<boolean> {
-  const r = await db.query(`UPDATE oauth_refresh_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING token_hash`, [tokenHash]);
+/** Rotation: mark used exactly once, at `now` (the server's clock, which the reuse grace is measured on). False when it was already used or revoked. */
+export async function useRefreshToken(db: Db, tokenHash: string, now: Date = new Date()): Promise<boolean> {
+  const r = await db.query(`UPDATE oauth_refresh_tokens SET used_at = $2 WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING token_hash`, [tokenHash, now]);
   return r.length > 0;
+}
+
+/**
+ * Serialise everything the token endpoint decides about one client's refresh tokens (a rotation, a replay, a
+ * revocation of the lineage) for the rest of the transaction, so each decision reads rows no other request is
+ * changing. One lock per client is wider than one per grant and needs no column; refreshes are rare.
+ */
+export async function lockRefreshClient(tx: Db, clientId: string): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`oauth-refresh:${clientId}`]);
+}
+
+export async function getRefreshTokenByHash(db: Db, tokenHash: string): Promise<RefreshTokenRow | undefined> {
+  const r = await db.query(`SELECT ${rcols} FROM oauth_refresh_tokens WHERE token_hash = $1`, [tokenHash]);
+  return r[0] ? toRefresh(r[0]) : undefined;
+}
+
+/**
+ * The tokens minted from this one, each with whether it was itself rotated and whether its access token was ever
+ * presented (`findToken` stamps `last_used_at`): what decides if the token is still "the one just replaced".
+ */
+export async function refreshSuccessors(db: Db, tokenHash: string): Promise<Array<{ rotated: boolean; seen: boolean }>> {
+  const r = await db.query<{ used_at: unknown; last_used_at: unknown }>(
+    "SELECT r.used_at, t.last_used_at FROM oauth_refresh_tokens r LEFT JOIN tokens t ON t.id = r.access_token_id WHERE r.rotated_from = $1",
+    [tokenHash],
+  );
+  return r.map((x) => ({ rotated: x.used_at != null, seen: x.last_used_at != null }));
+}
+
+/**
+ * The grant moves on through `tokenHash`: revoke the other tokens minted from the same parent that nobody has used
+ * (a pair whose answer never arrived, or the second answer of a replay inside the grace). Returns their access token ids.
+ */
+export async function revokeUnusedSiblings(db: Db, tokenHash: string, rotatedFrom: string): Promise<string[]> {
+  const r = await db.query<{ access_token_id: string | null }>(
+    "UPDATE oauth_refresh_tokens SET revoked_at = now() WHERE rotated_from = $2 AND token_hash <> $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING access_token_id",
+    [tokenHash, rotatedFrom],
+  );
+  return r.map((x) => x.access_token_id).filter((x): x is string => !!x);
 }
 
 export async function revokeRefreshToken(db: Db, tokenHash: string): Promise<RefreshTokenRow | undefined> {
@@ -318,8 +356,9 @@ export async function revokeRefreshToken(db: Db, tokenHash: string): Promise<Ref
 }
 
 /**
- * A reused refresh token means the chain leaked: revoke every descendant of the reused one (and their access tokens).
- * Returns the ids of the access tokens revoked so the caller can revoke those rows too.
+ * A reused refresh token means the chain leaked: revoke the reused one and every token minted from it, on every
+ * branch. Returns the access token ids of the rows this call revoked (none when the lineage was already cut), so the
+ * caller can revoke those rows too.
  */
 export async function revokeRefreshLineage(db: Db, tokenHash: string): Promise<string[]> {
   const r = await db.query<{ access_token_id: string | null }>(
@@ -328,7 +367,7 @@ export async function revokeRefreshLineage(db: Db, tokenHash: string): Promise<s
        UNION ALL
        SELECT t.token_hash, t.access_token_id FROM oauth_refresh_tokens t JOIN chain ON t.rotated_from = chain.token_hash
      )
-     UPDATE oauth_refresh_tokens SET revoked_at = coalesce(revoked_at, now()) WHERE token_hash IN (SELECT token_hash FROM chain) RETURNING access_token_id`,
+     UPDATE oauth_refresh_tokens SET revoked_at = now() WHERE token_hash IN (SELECT token_hash FROM chain) AND revoked_at IS NULL RETURNING access_token_id`,
     [tokenHash],
   );
   return r.map((x) => x.access_token_id).filter((x): x is string => !!x);
