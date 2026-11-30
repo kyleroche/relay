@@ -5,7 +5,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { delimiter, join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { board, CONTAINER_NAME, CONTAINER_USER, containerStateFrom, findNodesPython, fmtMeterReadings, lanesFromDoctorOutput, METERS_MAX_AGE_MS, missingNodePaths, RETIRED_WORK_OPTIONS, readMeterFiles, sandboxPrerequisites, type BoardConfig, type ContainerState, type HarnessConfig, srtCli } from "@relay/core";
+import { board, CONTAINER_NAME, CONTAINER_USER, containerStateFrom, findNodesPython, fmtMeterReadings, lanesFromDoctorOutput, METERS_MAX_AGE_MS, missingNodePaths, RETIRED_WORK_OPTIONS, readMeterFiles, sandboxPrerequisites, serviceFileShape, type BoardConfig, type ContainerState, type HarnessConfig, srtCli } from "@relay/core";
 import { listSiteTools, tokenLabel } from "@relay/mcp";
 import { onPath } from "./_common.ts";
 
@@ -290,7 +290,9 @@ const RELAY_RUNS = /relay-mcp|relay\.js|hooks\/(?:session-start|session-end|user
  * The files relay wrote a Node path into: the CLIs' hook and MCP config (`configs`, where only relay's own entries
  * are looked at) and the worker's service file (`owned`, relay's from top to bottom). A path in them that is gone
  * means every hook and the MCP server fail silently, which is what a `brew upgrade` of a versioned Cellar directory
- * did before `stableNodePath`; a service file that passes an option `relay work` no longer takes exits at once.
+ * did before `stableNodePath`; a service file that passes an option `relay work` no longer takes exits at once. A
+ * container-mode LaunchAgent written before relay started Apple's container services itself still runs, and is a
+ * warning: it leaves the worker offline after the next restart of the Mac.
  * Reads only; the fix is to run setup, or the service install, again.
  */
 export function recordedNodeCheck(files: { configs: string[]; owned?: string[] }, opts: { read?: (p: string) => string | undefined; exists?: (p: string) => boolean } = {}): Check {
@@ -315,7 +317,14 @@ export function recordedNodeCheck(files: { configs: string[]; owned?: string[] }
     if (stale.length) broken.push(`${f} passes ${stale.join(", ")}, which relay work no longer takes`);
   }
   const service = broken.some((b) => (files.owned ?? []).some((f) => b.startsWith(`${f} `)));
+  // only the LaunchAgent: the systemd unit has no container services to start
+  const noSystemStart = [...new Set(files.owned ?? [])].filter((f) => {
+    const text = read(f) ?? "";
+    const shape = serviceFileShape(text);
+    return text.includes("<plist") && shape.mode === "container" && !shape.startsContainerSystem;
+  });
   if (broken.length) return { status: "fail", name, detail: `${broken.join("; ")}. The hooks, the MCP server or the worker service cannot start. Run: relay setup --yes${service ? " and relay work --install --yes" : ""}` };
+  if (noSystemStart.length) return { status: "warn", name, detail: `${noSystemStart.join(", ")} starts ${CONTAINER_NAME} without starting Apple's container services first, so the worker stays offline after a restart of the Mac. Run: relay work --install --yes` };
   return { status: "ok", name, detail: seen ? `the Node path in ${seen} relay config file${seen === 1 ? "" : "s"} exists` : "no relay hooks or service installed on this machine yet (relay setup)" };
 }
 
