@@ -45,7 +45,11 @@ client trades it at `POST /oauth/token` with `grant_type=authorization_code` and
 ```
 
 Before it expires the client sends `grant_type=refresh_token&refresh_token=rrt_…` and receives a new pair; the old
-refresh token is dead the moment it is used, and using it again revokes everything descended from it. PKCE `S256` is
+refresh token is spent the moment it is used, and using it again revokes everything descended from it. The exception
+is for an answer you never received: present the same refresh token again and you get a new pair, once, as long as the
+pair you missed has not been used (and for 30 seconds regardless, which also covers two of your processes refreshing
+at the same moment). Keep the pair from the last answer you received, and refresh from one place
+(`docs/SECURITY.md`, "Refresh rotation: what counts as reuse"). PKCE `S256` is
 required; `plain` is refused. A `resource` parameter (RFC 8707) is accepted when it names this site.
 
 ### Headless bot: the device flow
