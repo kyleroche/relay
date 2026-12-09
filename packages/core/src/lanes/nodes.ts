@@ -72,7 +72,6 @@ export interface ShimResult {
   error?: string;
   warning?: string;
   libraries?: string[];
-  workflow_name?: string;
 }
 
 export interface NodesRequest {
@@ -116,7 +115,6 @@ export interface NodesResult {
   nodesRun: NodesNodeRun[];
   libraries: string[];
   engineVersion: string;
-  workflowName?: string;
   durationMs: number;
   usage: NodesUsage[];
   /** The interpreter argv that ran the shim. */
@@ -268,7 +266,6 @@ export async function runNodes(req: NodesRequest): Promise<NodesResult> {
     interpreter,
     raw,
   };
-  if (j.workflow_name) res.workflowName = j.workflow_name;
   if (j.warning) res.warning = j.warning;
   if (!res.ok) res.error = (j.error ?? `the nodes shim exited ${code}`).slice(0, 500);
   return res;

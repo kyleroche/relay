@@ -140,7 +140,9 @@ export function containerPlan(s: ContainerSpec): ContainerPlan {
     ...(s.env ?? {}),
   };
   return {
-    build: [s.bin, "build", "--tag", s.image, ...(s.relaySpec ? ["--build-arg", `RELAY_SPEC=${s.relaySpec}`] : []), s.context],
+    // --pull and --no-cache: the Dockerfile installs whatever is current (the base image, apt, gh, fx, Claude Code,
+    // the Vercel CLI), and a cached layer would keep the versions of the build before, so an update updated nothing.
+    build: [s.bin, "build", "--pull", "--no-cache", "--tag", s.image, ...(s.relaySpec ? ["--build-arg", `RELAY_SPEC=${s.relaySpec}`] : []), s.context],
     volumeCreate: [s.bin, "volume", "create", CONTAINER_VOLUME],
     // --masked-path NONE and --read-only-path NONE: the runtime's default masks over /proc and /sys make a nested
     // procfs mount fail inside a user namespace, which is what Claude Code's bubblewrap sandbox needs; the VM is the

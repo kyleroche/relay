@@ -31,9 +31,9 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSy
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
+import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
 import { log, onPath, openReady } from "./_common.ts";
-import { bwrapProbe, containerReport, detectLanes, inContainer, workerMemoryNotice } from "./probes.ts";
+import { bwrapProbe, containerReport, detectLanes, inContainer, workerMemoryNotice, type ContainerReport } from "./probes.ts";
 
 interface WorkOptions {
   once?: boolean;
@@ -183,6 +183,30 @@ function fmtWorker(w: board.WorkerView, now: number): string {
   return `${w.name.padEnd(14)} ${state.padEnd(8)} ${(w.lanes.join(",") || "-").padEnd(18)} ${w.version.padEnd(8)} seen ${seen}${w.running ? `  running ${w.running}` : ""}${w.labels.length ? `  [${w.labels.join(",")}]` : ""}  (${w.by})`;
 }
 
+/** How `container system status` says Apple's container services are up. */
+const servicesUp = (r: { ok: boolean; out: string }): boolean => r.ok && /^status\s+running/m.test(r.out);
+
+export const SERVICES_DOWN = `Apple's container services are not running, so ${CONTAINER_NAME} cannot start`;
+/** Said wherever an installed service file is found to predate the wrapper that starts the container services. */
+export const SERVICE_FILE_OLD = "this service file does not start Apple's container services itself, so the worker stays offline after a restart of the Mac; relay work --install --yes rewrites it";
+
+/**
+ * The `container:` lines of `relay work status`: the container's row, or, when Apple's container services are down,
+ * that and the fix (not "no container", which is all a `container list` that cannot connect would show).
+ */
+export function containerStatusLines(r: ContainerReport, service: { loaded: boolean; shape?: ReturnType<typeof serviceFileShape> }): string[] {
+  const mode = service.shape?.mode ?? "host";
+  const old = mode === "container" && !service.shape!.startsContainerSystem;
+  const note = old ? [`           ${SERVICE_FILE_OLD}`] : [];
+  if (!r.serviceRunning) {
+    if (mode === "host") return ["container: Apple's container services are not running (only the container tier needs them: container system start)"];
+    if (!old && service.loaded) return [`container: ${SERVICES_DOWN}. The service starts them each time it starts; if this line stays, run: container system start, and read the log below`];
+    return [`container: ${SERVICES_DOWN}. Run: container system start`, ...note];
+  }
+  const c = r.container;
+  return [`container: ${c.exists ? `${CONTAINER_NAME} ${c.state ?? "unknown"}${c.image ? ` (${c.image})` : ""}; relay work container status for the lanes inside` : `no ${CONTAINER_NAME} container (relay work --isolation container --install)`}`, ...note];
+}
+
 export function isolationOf(flag: string | undefined): Isolation {
   const v = (flag ?? "host").trim().toLowerCase();
   if (!(ISOLATIONS as readonly string[]).includes(v)) throw new Error(`--isolation: '${flag}' is not one of ${ISOLATIONS.join(", ")}`);
@@ -241,16 +265,18 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     .option("--max-minutes <n>", "time limit per run", "60")
     .option("--keep", "keep each clone under $RELAY_HOME/work after the run")
     .option("--no-sandbox", `run the Claude lane's Bash without Claude Code's OS sandbox (allowlist only); logged, and advertised as the label ${NO_SANDBOX_LABEL}`)
-    .option("--isolation <tier>", `host (this user, Claude's OS sandbox around the lane) or container (the whole worker in the ${CONTAINER_NAME} container made with Apple's container CLI; the Mac's home is never mounted; docs/WORKERS.md "Isolation")`, "host")
+    .option("--isolation <tier>", `host (this user, Claude's OS sandbox around the lane) or container (the whole worker in the ${CONTAINER_NAME} container made with Apple's container CLI; the Mac's home is never mounted; docs/WORKERS.md "Isolation"). Default: host; with --install, the tier of the service already installed`)
     .option("--site <url>", "container mode: the hosted relay the worker inside joins (default: the site this machine is in)")
     .option("--invite <code>", "container mode: redeem an invite inside instead of the device flow")
     .option("--memory <size>", `container mode: the VM's memory (default ${CONTAINER_MEMORY}; the runtime's 1G default is too little for PGlite)`)
     .option("--cpus <n>", `container mode: the VM's CPUs (default ${CONTAINER_CPUS})`)
-    .option("--install", "print the service file that runs `relay work` at login (LaunchAgent on macOS, systemd --user on Linux); --yes writes and starts it. With --isolation container: build the image, create the container, join the site inside (site mode only), install the service that keeps it running")
+    .option("--install", "print the service file that runs `relay work` at login (LaunchAgent on macOS, systemd --user on Linux); --yes writes and starts it. With --isolation container: build the image, create the container, join the site inside (site mode only), install the service that keeps it running. Run again with no --isolation, it rewrites the service that is installed in its own tier")
     .option("--uninstall", "stop and remove that service (and, with --isolation container, the container; the volume with the logins stays); --yes to do it")
     .option("--yes", "write files and start/stop the service")
     .action(async (o: WorkOptions) => {
       const isolation = isolationOf(o.isolation);
+      // `relay work --install` with no tier named keeps the tier of the service this machine already has
+      if (o.install && o.isolation === undefined && installedShape()?.mode === "container") return containerServiceInstall(o);
       if (o.install || o.uninstall) return isolation === "container" ? containerInstallOrRemove(o) : installOrRemove(o);
       if (isolation === "container") return containerForeground();
       // a paid run: the gateway's address and credential come from the environment of whoever started this worker for
@@ -349,8 +375,9 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       const p = plan({ jobs: "1" }, deps);
       const installed = existsSync(p.path);
       const loaded = installed ? deps.sh(p.status).ok : false;
-      // the container-mode service runs `container start --attach`; the host-mode one runs relay itself
-      const mode = installed && /--attach/.test(readFileSync(p.path, "utf8")) ? "container" : "host";
+      // the container-mode service attaches to the container; the host-mode one runs relay itself
+      const shape = installedShape();
+      const mode = shape?.mode ?? "host";
       const container = deps.platform === "darwin" && !inContainer() && deps.onPath("container") ? await containerReport({ withDoctor: false }) : undefined;
       let workers: board.WorkerView[] = [];
       let where = "the board";
@@ -364,11 +391,11 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       }
       const logTail = existsSync(p.logPath) ? readFileSync(p.logPath, "utf8").trimEnd().split("\n").slice(-10) : [];
       if (o.json) {
-        console.log(JSON.stringify({ service: { path: p.path, installed, loaded, mode }, container: container?.container ?? null, where, workers, error: error ?? null, log: logTail }, null, 2));
+        console.log(JSON.stringify({ service: { path: p.path, installed, loaded, mode }, container: container?.container ?? null, containerServices: container ? (container.serviceRunning ? "running" : "down") : null, where, workers, error: error ?? null, log: logTail }, null, 2));
         return;
       }
       console.log(`service:  ${installed ? (loaded ? "installed and loaded" : "installed, not loaded") : "not installed"}${installed ? ` (${mode} mode)` : ""} (${p.path})`);
-      if (container) console.log(`container: ${container.container.exists ? `${CONTAINER_NAME} ${container.container.state ?? "unknown"}${container.container.image ? ` (${container.container.image})` : ""}; relay work container status for the lanes inside` : `no ${CONTAINER_NAME} container (relay work --isolation container --install)`}`);
+      if (container) for (const l of containerStatusLines(container, { loaded, ...(shape ? { shape } : {}) })) console.log(l);
       console.log(`board:    ${where}`);
       const memoryOff = workerMemoryNotice(loadConfig());
       if (memoryOff) console.log(`memory:   ${memoryOff}`);
@@ -419,6 +446,8 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     .description(`whether ${CONTAINER_NAME} exists and runs, then \`relay doctor\` inside and the lanes it would serve`)
     .action(() => {
       const c = needContainer();
+      // with the services down `container list` shows nothing, which would read as "no container"
+      if (!servicesUp(deps.sh([c.bin, "system", "status"]))) return console.log(`container: ${SERVICES_DOWN}. Run: container system start`);
       const state = containerStateFrom(deps.sh([c.bin, "list", "--all", "--format", "json"]).out);
       if (!state.exists) return console.log(`container: no ${CONTAINER_NAME} (relay work --isolation container --install)`);
       console.log(`container: ${CONTAINER_NAME} ${state.state ?? "unknown"}`);
@@ -451,7 +480,9 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       const p = plan({ jobs: "1" }, deps, c.bin);
       if (existsSync(p.path)) {
         loadService(p.load, { tolerateLoaded: true });
-        return log(`service loaded (${p.path}); it runs: ${c.plan.attach.join(" ")}`);
+        log(`service loaded (${p.path}); it runs: ${c.plan.attach.join(" ")}`);
+        if (!installedShape()?.startsContainerSystem) log(SERVICE_FILE_OLD);
+        return;
       }
       const r = deps.sh(c.plan.start, { timeoutMs: 120_000 });
       if (!r.ok) throw new Error(`container start failed: ${r.out.split("\n")[0] ?? ""}`);
@@ -722,6 +753,41 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     process.exitCode = deps.run(c.plan.attach);
   }
 
+  /** What the service file on this machine runs, when there is one. */
+  function installedShape(): ReturnType<typeof serviceFileShape> | undefined {
+    const p = plan({ jobs: "1" }, deps);
+    return existsSync(p.path) ? serviceFileShape(readFileSync(p.path, "utf8")) : undefined;
+  }
+
+  /**
+   * `relay work --install` on a machine whose service keeps the container running: rewrite that service file as this
+   * relay writes it, and nothing else. The image, the container and its volume stay; this is how an install picks up
+   * a change to the service file without a rebuild.
+   */
+  function containerServiceInstall(o: WorkOptions): void {
+    const baked = bakedArgs(o);
+    if (baked.length) throw new Error(`the service on this machine keeps the ${CONTAINER_NAME} container running, and its options (${baked.filter((a) => a.startsWith("--")).join(", ")}) are baked into the container: pass --isolation container to recreate it with them, or --isolation host to replace it with a worker on this machine's own logins`);
+    const c = needContainer();
+    const p = plan({ jobs: "1" }, deps, c.bin);
+    const loaded = deps.sh(p.status).ok;
+    console.log(`service     ${p.path} keeps the ${CONTAINER_NAME} container running; this rewrites that file only (relay work container update rebuilds the image and the container, --isolation host replaces them with a worker on this machine's own logins)`);
+    if (loaded && readFileSync(p.path, "utf8") === p.content) return console.log("up to date  the file is what this relay writes and the service is loaded; nothing to do");
+    console.log(`would write ${p.path}:\n`);
+    console.log(p.content.replace(/^/gm, "    "));
+    if (loaded) console.log(`would run   ${p.unload[0]!.join(" ")}  (the service, so it does not restart the container while it is stopped)`);
+    console.log(`would run   ${c.plan.stop.join(" ")}  (the service attaches to a stopped container; a job running inside stops with it)`);
+    for (const w of p.load) console.log(`would run   ${w.join(" ")}`);
+    console.log(`log file    ${p.logPath}`);
+    if (!o.yes) return console.log("\nre-run with --yes to write the file and restart the service");
+    writeFileSync(p.path, p.content);
+    log(`wrote ${p.path}`);
+    deps.sh(p.unload[0]!);
+    // fails when the container is already stopped or the services are down; the service starts both
+    deps.sh(c.plan.stop, { timeoutMs: 60_000 });
+    loadService(p.load);
+    log(`service running; it starts Apple's container services, then ${c.plan.attach.join(" ")}. Check with: relay work status`);
+  }
+
   function installOrRemove(o: WorkOptions): void {
     if (o.lanes) assertBuiltinLanes(list(o.lanes));
     const p = plan(o, deps);
@@ -821,8 +887,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     if (inContainer()) throw new Error("already inside the relay container; run this on the Mac");
     const bin = deps.onPath("container");
     if (!bin) throw new Error("Apple's container CLI is not on PATH. Install it from https://github.com/apple/container/releases, then: container system start");
-    const sys = deps.sh([bin, "system", "status"]);
-    if (!sys.ok || !/^status\s+running/m.test(sys.out)) throw new Error("container services are not running; run: container system start");
+    if (!servicesUp(deps.sh([bin, "system", "status"]))) throw new Error("container services are not running; run: container system start");
     const service = plan({ jobs: "1" }, deps, bin);
     const listJson = deps.sh([bin, "list", "--all", "--format", "json"]).out;
     return { bin, service, listJson, stateNow: containerStateFrom(listJson) };

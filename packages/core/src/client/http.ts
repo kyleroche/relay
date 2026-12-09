@@ -11,7 +11,7 @@ import type { TokenRow } from "../db/tokens.ts";
 import type { GitHubStatus, RelayClient, WhoAmI } from "./types.ts";
 
 /** The fetch the clients use; the body is JSON text, or raw bytes for a multipart upload. */
-export type HttpFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string | Uint8Array<ArrayBuffer> }) => Promise<{ ok: boolean; status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
+export type HttpFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string | Uint8Array<ArrayBuffer>; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
 
 export interface HttpClientOptions {
   site: string;

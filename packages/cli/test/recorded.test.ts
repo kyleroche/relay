@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { servicePlan } from "@relay/core";
 import { recordedNodeCheck } from "../src/commands/probes.ts";
 
 describe("recordedNodeCheck", () => {
@@ -30,6 +31,19 @@ describe("recordedNodeCheck", () => {
     expect(c.status).toBe("fail");
     expect(c.detail).toContain("passes --max-interval, which relay work no longer takes");
     expect(c.detail).toContain("relay work --install --yes");
+  });
+  it("warns about a container-mode LaunchAgent that does not start Apple's container services, and accepts the one that does", () => {
+    const f = "/h/Library/LaunchAgents/house.kyro.relay.work.plist";
+    const old = '<plist version="1.0">\n<string>/usr/local/bin/container</string>\n<string>start</string>\n<string>--attach</string>\n<string>relay-work</string>\n</plist>';
+    const c = recordedNodeCheck({ configs: [], owned: [f] }, { read: () => old, exists: () => true });
+    expect(c.status).toBe("warn");
+    expect(c.detail).toContain(`${f} starts relay-work without starting Apple's container services first`);
+    expect(c.detail).toContain("Run: relay work --install --yes");
+    const current = servicePlan({ platform: "darwin", node: "/n/bin/node", cliArgv: ["/x/relay.js"], home: "/h/.harness", userHome: "/h", path: "/usr/bin", isolation: { kind: "container", bin: "/usr/local/bin/container" } }).content;
+    expect(recordedNodeCheck({ configs: [], owned: [f] }, { read: () => current, exists: () => true }).status).toBe("ok");
+    // the systemd unit has no such services to start
+    const unit = servicePlan({ platform: "linux", node: "/n/bin/node", cliArgv: ["/x/relay.js"], home: "/h/.harness", userHome: "/h", path: "/usr/bin", isolation: { kind: "container", bin: "/usr/bin/container" } }).content;
+    expect(recordedNodeCheck({ configs: [], owned: ["/h/.config/systemd/user/relay-work.service"] }, { read: () => unit, exists: () => true }).status).toBe("ok");
   });
   it("is ok when every recorded path exists, and says so when nothing is installed", () => {
     expect(recordedNodeCheck({ configs: Object.keys(files) }, { read, exists: () => true }).status).toBe("ok");

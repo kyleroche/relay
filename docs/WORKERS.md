@@ -64,7 +64,8 @@ a board without relay's schemas unless its login can register them: someone who 
 on it; a warning when relay's schemas are not registered; a failure with the fix when the login does not reach it or
 the team has no board by the configured name) and a `recorded` line: a Node path relay wrote into a hook, MCP or
 service file that no longer exists, or a service file that passes an option `relay work` does not take
-(`--interval`, `--max-interval`, `--labels`). `relay setup --yes`, and `relay work --install --yes` for the
+(`--interval`, `--max-interval`, `--labels`); it warns about a container-mode LaunchAgent written before relay
+started Apple's container services itself. `relay setup --yes`, and `relay work --install --yes` for the
 service, write them again.
 
 A worker needs no hosted relay. When the machine is in site mode (`relay setup --site`) a job's memory comes from
@@ -559,8 +560,8 @@ What a fooled lane can reach depends on where the worker runs. Three tiers, each
 | 3. VM / separate machine | a Linux box or VM that runs `relay work` and nothing else, under a dedicated user | its own OS | everything on your machine | nothing on that machine, which is why it holds only the logins |
 
 Tier 2 is built in. `relay work --isolation container --install` on a Mac with [Apple's `container`
-CLI](https://github.com/apple/container) (the service running: `container system start`) does, and prints before it
-does anything:
+CLI](https://github.com/apple/container) (its services running for the install: `container system start`) does, and
+prints before it does anything:
 
 1. **Builds the image** `relay-worker:<version>` from the Dockerfile the package ships (`packages/cli/container/`,
    `dist/container/` when installed): `node:24-bookworm-slim`, git, curl, bubblewrap, socat, ripgrep, `gh` from
@@ -588,10 +589,24 @@ does anything:
    board, which the worker inside reaches with the Vercel login made in step 5. The Mac's `~/.harness/config.json`
    is not mounted either: `RELAY_BOARD_TEAM`, `RELAY_BOARD_NAME` and `RELAY_BOARD_FROM` set in the environment at
    install time are passed into the container, or run `relay setup --board` inside (`relay work container shell`).
-4. **Installs the service** that keeps the container running: the LaunchAgent (or systemd unit) runs
-   `container start --attach relay-work` with KeepAlive, so when the worker inside exits the container is started
-   again. The Mac's `$RELAY_HOME/work.log` gets the container's output; inside, the worker also writes
+4. **Installs the service** that keeps the container running: the LaunchAgent starts Apple's container services,
+   then runs `container start --attach relay-work`, with KeepAlive, so when the worker inside exits the container is
+   started again. The first half is what brings the worker back after a restart of the Mac: `container system start`
+   registers those services for the login session only, so nothing else starts them again. The LaunchAgent's command
+   is `/bin/sh -c '<script>' <container> relay-work`, and the script is two steps: `container system start
+   --disable-kernel-install` with no input (it changes nothing when the services are already up, about 30 ms; the
+   flag means it never asks about, or downloads, a kernel; its output reaches the log only when it fails), then
+   `exec container start --attach relay-work`. The services start with the LaunchAgent's environment (`PATH` and
+   `HOME`); a Mac that needs proxy or `CONTAINER_*` variables for them starts them itself at login, before the
+   service. The Mac's `$RELAY_HOME/work.log` gets the container's output; inside, the worker also writes
    `/home/relay/.harness/work.log`.
+
+   `relay work --install --yes` with no `--isolation` keeps the tier of the service that is installed: on a
+   container-mode Mac it rewrites the service file and nothing else (no build, no new container; it stops
+   `relay-work` and the service starts it again, so a job running inside stops with it). That is how an install
+   made before relay started the services picks the change up. `relay doctor`'s `recorded` line and
+   `relay work status` name such a file. `--isolation host --install` is what replaces a container worker with one
+   on the Mac's own logins.
 5. **Prints the login sequence**, which is yours to do. One command makes every login that is missing:
 
    ```text
@@ -678,7 +693,8 @@ relay doctor                     # on the Mac: a `container` line (CLI, services
 **Updating.** The image is built once, from the checkout or package at that moment, so when relay moves on (`git
 pull`, a package upgrade) the container keeps the old relay until it is rebuilt. `relay work container update` is the
 command for that: it prints the plan and `--yes` does it. It builds `relay-worker:<version>` from this relay first
-(the running container is untouched until the build succeeds), unloads the service, stops and deletes the container
+(the running container is untouched until the build succeeds; every build pulls the base image and uses no cached
+layer, so the tools the image installs, Node, gh, fx, Claude Code and the Vercel CLI, are the current ones), unloads the service, stops and deletes the container
 (never the volume), recreates it with exactly the flags `--install` would use today (new defaults such as published
 ports apply), carrying over what the old container was created with (the baked `relay work` arguments, without
 options `relay work` does not take; the passthrough environment, the worker name; `--memory` and `--cpus`, which
@@ -707,7 +723,9 @@ container rm --volume` is how they are destroyed.
 `relay work --install` prints the file it would write and the commands it would run; `--yes` does it. Options you
 pass (`--lanes`, `--jobs`, `--name`, `--no-sandbox`) are baked into the service. With
 `--isolation container` the same command installs the container tier instead ("Isolation" above): the service then
-runs `container start --attach relay-work` and the options are baked into the container's command.
+starts Apple's container services and runs `container start --attach relay-work`, and the options are baked into the
+container's command. Run again with no `--isolation`, `relay work --install` rewrites the service that is installed
+in its own tier.
 
 - **macOS**: `~/Library/LaunchAgents/house.kyro.relay.work.plist`, loaded with `launchctl bootstrap gui/<uid>`.
   A LaunchAgent runs in your user session, which is where the vendor CLIs keep their keychain logins (a LaunchDaemon
@@ -857,11 +875,17 @@ Claude Code cloud sessions) are not lanes: nothing on the board or the site hand
   its Vercel login (`relay work container login vercel`) or the vendor logins (`relay work container login all`
   makes every one that is missing). The service's log on the Mac says `attach is currently unsupported on already
   running containers` when something else started the container; `relay work container stop` then `relay work
-  container start` hands it back to the service. After a reboot the first attempt can fail while `container`'s own
-  services are still starting; KeepAlive retries 30 seconds later. The volume is private to the container runtime;
-  a `container system stop` takes the worker down with it. `relay doctor` inside warns `bubblewrap cannot start`
+  container start` hands it back to the service. The volume is private to the container runtime. A
+  `container system stop` takes the worker down only until the service's next start, 30 seconds later, which starts
+  the services again; `relay work container stop` is what keeps it stopped. `relay doctor` inside warns `bubblewrap cannot start`
   when the container was created without `--masked-path NONE --read-only-path NONE` (an older relay); recreate it
   with `--install --yes`.
+- Container mode: the worker is offline after a restart of the Mac and the log repeats `XPC connection error:
+  Connection invalid` (*Ensure container system service has been started with `container system start`*): the
+  service file was written before relay started Apple's container services itself. `container system start` brings
+  the worker back now; `relay work --install --yes` rewrites the service file so the next restart needs nobody.
+  `relay work status` says when those services are down. With a current service file the log line
+  `relay: container system start failed: …` carries the reason they did not start.
 - Codex logins go stale when unused; a weekly `relay probe codex:<model>` keeps the refresh token warm.
 
 

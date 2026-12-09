@@ -5,6 +5,8 @@
  *
  * With `isolation: container` the service keeps the `relay-work` container running instead: it runs
  * `container start --attach relay-work`, which returns when the worker inside exits, and KeepAlive starts it again.
+ * On macOS it first starts Apple's container services (`container system start`), which nothing else brings back
+ * after a restart of the Mac.
  */
 import { join } from "node:path";
 import { CONTAINER_NAME } from "./container.ts";
@@ -26,7 +28,7 @@ export interface ServiceSpec {
   path: string;
   env?: Record<string, string>;
   uid?: number;
-  /** Container mode: the service runs `<bin> start --attach <name>` instead of `relay work` (docs/WORKERS.md, "Isolation"). */
+  /** Container mode: the service starts the container services and runs `<bin> start --attach <name>` instead of `relay work` (docs/WORKERS.md, "Isolation"). */
   isolation?: { kind: "container"; bin: string; name?: string };
 }
 
@@ -42,14 +44,49 @@ export interface ServicePlan {
   status: string[];
 }
 
+/**
+ * What the container-mode LaunchAgent runs, as `/bin/sh -c <this> <container bin> <container name>`: start Apple's
+ * container services, then become `container start --attach <name>`.
+ *
+ * The services are a launchd job of their own that `container system start` registers for the login session only, so
+ * after a restart of the Mac nothing registers them again and every `container start` fails with "XPC connection
+ * error: Connection invalid" until somebody runs it by hand. Run while they are already up it changes nothing (the
+ * registration is refused as a duplicate, the API server is pinged and it returns; about 30 ms, read in the 1.5.0
+ * source and measured). It asks one question, whether to download a kernel when none is installed, and
+ * `--disable-kernel-install` answers it with no: a container that exists already has its kernel, and a service must
+ * not wait for a keyboard or download one unasked. Its output reaches the log only when it fails; either way the
+ * attach follows, and its own error is what KeepAlive retries.
+ *
+ * The binary and the name are positional parameters ($0, $1), so no path is ever quoted into the script.
+ */
+export const CONTAINER_SERVICE_SCRIPT =
+  'out=$("$0" system start --disable-kernel-install </dev/null 2>&1) || printf \'relay: container system start failed: %s\\n\' "$out"; exec "$0" start --attach "$1"';
+
+/** The LaunchAgent's ProgramArguments in container mode. */
+export function containerServiceArgv(bin: string, name: string = CONTAINER_NAME): string[] {
+  return ["/bin/sh", "-c", CONTAINER_SERVICE_SCRIPT, bin, name];
+}
+
+/**
+ * What an installed service file runs, read back from its text: host mode (relay itself) or container mode (it
+ * attaches to the container), and for container mode whether it starts the container services first. A file written
+ * before relay did that still works until the Mac restarts.
+ */
+export function serviceFileShape(text: string): { mode: "host" | "container"; startsContainerSystem: boolean } {
+  const mode = /--attach/.test(text) ? "container" : "host";
+  return { mode, startsContainerSystem: mode === "container" && /system start/.test(text) };
+}
+
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function servicePlan(spec: ServiceSpec): ServicePlan {
   const logPath = join(spec.home, "work.log");
   const container = spec.isolation?.kind === "container" ? spec.isolation : undefined;
   // container mode: the worker's own arguments and environment were baked into the container at create time; the
-  // service only needs the `container` CLI, which keeps its state under the user's home
-  const argv = container ? [container.bin, "start", "--attach", container.name ?? CONTAINER_NAME] : [spec.node, ...spec.cliArgv, "work", ...(spec.args ?? [])];
+  // service only needs the `container` CLI, which keeps its state under the user's home. Only macOS has Apple's
+  // `container` and its services to start; the systemd unit runs the attach alone.
+  const name = container?.name ?? CONTAINER_NAME;
+  const argv = !container ? [spec.node, ...spec.cliArgv, "work", ...(spec.args ?? [])] : spec.platform === "darwin" ? containerServiceArgv(container.bin, name) : [container.bin, "start", "--attach", name];
   const env: Record<string, string> = container ? { PATH: spec.path, HOME: spec.userHome } : { PATH: spec.path, HOME: spec.userHome, RELAY_HOME: spec.home, ...(spec.env ?? {}) };
   if (spec.platform === "darwin") {
     const uid = spec.uid ?? 501;
@@ -92,7 +129,7 @@ export function servicePlan(spec: ServiceSpec): ServicePlan {
   const quote = (a: string) => (/^[\w./:=-]+$/.test(a) ? a : `"${a.replace(/(["\\$])/g, "\\$1")}"`);
   const content = [
     "[Unit]",
-    container ? `Description=relay worker: keeps the ${container.name ?? CONTAINER_NAME} container running` : "Description=relay worker: runs claimed tasks with this machine's own CLI logins",
+    container ? `Description=relay worker: keeps the ${name} container running` : "Description=relay worker: runs claimed tasks with this machine's own CLI logins",
     "After=network-online.target",
     "",
     "[Service]",
