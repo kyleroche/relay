@@ -3,7 +3,11 @@
  * the service files, the container plan and the container login helpers.
  */
 import { describe, it, expect } from "vitest";
-import { servicePlan } from "../src/work/service.ts";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CONTAINER_SERVICE_SCRIPT, containerServiceArgv, serviceFileShape, servicePlan } from "../src/work/service.ts";
 import { fxLoginWords, isLoginProvider, LOGIN_PROVIDERS, loginDonePage, manualLoginSteps, OAUTH_PROVIDERS, parseLoginCallback, parseLoginUrl, replayUrl } from "../src/work/login.ts";
 import {
   CONTAINER_LOGIN_COMMAND,
@@ -47,11 +51,17 @@ describe("service files", () => {
     expect(p.content).toContain("Environment=RELAY_HOME=/home/relay/.harness");
     expect(p.load.at(-1)).toEqual(["systemctl", "--user", "enable", "--now", "relay-work.service"]);
   });
-  it("container mode, macOS: the LaunchAgent keeps `container start --attach relay-work` alive and runs no relay itself", () => {
+  it("container mode, macOS: the LaunchAgent starts the container services, then keeps `container start --attach relay-work` alive, and runs no relay itself", () => {
     const p = servicePlan({ ...base, platform: "darwin", args: ["--lanes", "claude"], isolation: { kind: "container", bin: "/usr/local/bin/container" } });
     expect(p.path).toBe("/Users/relay/Library/LaunchAgents/house.kyro.relay.work.plist");
-    const argv = [...p.content.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
-    expect(argv.slice(1, 5)).toEqual(["/usr/local/bin/container", "start", "--attach", "relay-work"]);
+    const unxml = (x: string) => x.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const argv = [...p.content.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unxml(m[1]!));
+    expect(argv.slice(1, 6)).toEqual(["/bin/sh", "-c", CONTAINER_SERVICE_SCRIPT, "/usr/local/bin/container", "relay-work"]);
+    expect(argv.slice(1, 6)).toEqual(containerServiceArgv("/usr/local/bin/container"));
+    // never a question under launchd: no kernel download is offered and stdin is empty
+    expect(CONTAINER_SERVICE_SCRIPT).toContain('"$0" system start --disable-kernel-install </dev/null');
+    expect(CONTAINER_SERVICE_SCRIPT).toMatch(/exec "\$0" start --attach "\$1"$/);
+    expect(serviceFileShape(p.content)).toEqual({ mode: "container", startsContainerSystem: true });
     expect(p.content).not.toContain("/opt/node/bin/node");
     expect(p.content).not.toContain("<string>work</string>");
     expect(p.content).not.toContain("claude"); // the worker's arguments live in the container, not the service
@@ -60,6 +70,41 @@ describe("service files", () => {
     expect(p.content).not.toContain("RELAY_HOME"); // the container has its own
     expect(p.content).toContain("<key>StandardOutPath</key><string>/Users/relay/.harness/work.log</string>");
     expect(p.load).toEqual([["launchctl", "bootstrap", "gui/502", p.path]]);
+  });
+  describe("the container-mode script, run by /bin/sh against a stand-in `container`", () => {
+    /** A `container` that logs its arguments, fails `system start` when told to, and reports whether stdin is empty. */
+    const run = (systemStart: "ok" | "fails") => {
+      const dir = mkdtempSync(join(tmpdir(), "relay service script "));
+      const bin = join(dir, "container");
+      const calls = join(dir, "calls");
+      writeFileSync(
+        bin,
+        ['#!/bin/sh', `echo "$*" >> "${calls}"`, 'if [ "$1" = system ]; then', '  if read -r line; then echo "stdin was not empty" >> "' + calls + '"; fi', '  echo "Launching container-apiserver..."', `  ${systemStart === "fails" ? 'echo "apiserver did not answer" >&2; exit 1' : "exit 0"}`, "fi", 'echo "attached to $3"', ""].join("\n"),
+      );
+      chmodSync(bin, 0o755);
+      try {
+        const r = spawnSync(containerServiceArgv(bin)[0]!, containerServiceArgv(bin).slice(1), { encoding: "utf8", input: "y\n" });
+        return { out: r.stdout + r.stderr, status: r.status, calls: readFileSync(calls, "utf8").trim().split("\n") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    it("starts the services first, without a word in the log, then attaches", () => {
+      const r = run("ok");
+      expect(r.calls).toEqual(["system start --disable-kernel-install", "start --attach relay-work"]);
+      expect(r.out).toBe("attached to relay-work\n");
+      expect(r.status).toBe(0);
+    });
+    it("logs why the services did not start and attaches all the same, so the attach's own error is what gets retried", () => {
+      const r = run("fails");
+      expect(r.calls).toEqual(["system start --disable-kernel-install", "start --attach relay-work"]);
+      expect(r.out).toBe("relay: container system start failed: Launching container-apiserver...\napiserver did not answer\nattached to relay-work\n");
+    });
+  });
+  it("reads back what an installed service file runs", () => {
+    expect(serviceFileShape(servicePlan({ ...base, platform: "darwin" }).content)).toEqual({ mode: "host", startsContainerSystem: false });
+    // a LaunchAgent from before relay started the services itself
+    expect(serviceFileShape("<string>/usr/local/bin/container</string>\n<string>start</string>\n<string>--attach</string>\n<string>relay-work</string>")).toEqual({ mode: "container", startsContainerSystem: false });
   });
   it("container mode, Linux: the unit's ExecStart is the container command", () => {
     const p = servicePlan({ ...base, platform: "linux", userHome: "/home/relay", home: "/home/relay/.harness", isolation: { kind: "container", bin: "/usr/bin/container" } });

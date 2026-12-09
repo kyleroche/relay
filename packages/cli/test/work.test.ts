@@ -4,13 +4,13 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Command } from "commander";
 import { CONTAINER_NAME, CONTAINER_VOLUME } from "@relay/core";
-import { bakedArgs, isolationOf, registerWork, type WorkDeps } from "../src/commands/work.ts";
+import { bakedArgs, containerStatusLines, isolationOf, registerWork, type WorkDeps } from "../src/commands/work.ts";
 
 let home: string;
 let userHome: string;
@@ -76,7 +76,7 @@ const FAKE_FX = resolve(import.meta.dirname, "fixtures", "fake-fx-login.mjs");
  * `login` adds a fake fx process in place of `container exec … fx login` (its port, code and behaviour from `fx`) and
  * a fake browser: what `open <url>` does, usually a fetch of the redirect to the listener on this machine.
  */
-function fakeDeps(opts: { list?: string; hasContainer?: boolean; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
+function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
   const sh: string[][] = [];
   const run: string[][] = [];
   const spawned: string[][] = [];
@@ -89,13 +89,13 @@ function fakeDeps(opts: { list?: string; hasContainer?: boolean; credentials?: b
         opts.browser?.(words[1]!);
         return { ok: true, out: "" };
       }
-      if (sub === "system" && sub2 === "status") return { ok: true, out: "FIELD   VALUE\nstatus  running\nclient.version 1.5.0" };
+      if (sub === "system" && sub2 === "status") return opts.servicesDown ? { ok: false, out: "apiserver is not running and not registered with launchd" } : { ok: true, out: "FIELD   VALUE\nstatus  running\nclient.version 1.5.0" };
       if (sub === "list") return { ok: true, out: opts.list ?? "[]" };
       if (sub === "volume" && sub2 === "list") return { ok: true, out: "NAME  TYPE  DRIVER  OPTIONS" };
       if (sub === "exec" && words.includes("test")) return { ok: !!opts.credentials, out: "" };
       // doctor exits 1 while a login is missing; the report is its output either way
       if (sub === "exec" && words.includes("doctor")) return { ok: opts.doctor === DOCTOR_ALL, out: opts.doctor ?? "" };
-      if (words[0] === "launchctl" && words[1] === "print") return { ok: false, out: "not loaded" };
+      if (words[0] === "launchctl" && words[1] === "print") return { ok: !!opts.serviceLoaded, out: opts.serviceLoaded ? "" : "not loaded" };
       return { ok: true, out: "" };
     },
     run(words) {
@@ -213,7 +213,9 @@ describe("relay work --isolation container --install (plan only)", () => {
     expect(printed).toMatch(/--env RELAY_WORKER_NAME=[a-z0-9._-]+-container/);
     expect(printed).toMatch(/relay-worker:0.1.0-test relay work --lanes claude --jobs 2$/m);
     expect(printed).toContain(`container exec --user relay -it ${CONTAINER_NAME} relay setup --site https://relay.example.com --name relay-cli@`);
-    expect(printed).toContain("<string>--attach</string>");
+    // the service starts Apple's container services before it attaches
+    expect(printed).toContain("<string>/bin/sh</string>");
+    expect(printed).toMatch(/system start --disable-kernel-install .*exec "\$0" start --attach "\$1"<\/string>/);
     expect(printed).toContain(`<string>${CONTAINER_NAME}</string>`);
     expect(printed).toContain("relay work container shell");
     expect(printed).toContain("gh auth login && gh auth setup-git");
@@ -376,6 +378,98 @@ describe("relay work container status", () => {
     expect(printed).toContain("start it with: relay work container start");
     expect(g.sh.filter((w) => w[1] === "exec")).toEqual([]);
   });
+  it("says the container services are down, with the fix, instead of 'no container'", async () => {
+    const f = fakeDeps({ list: "", servicesDown: true });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "status"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toBe(`container: Apple's container services are not running, so ${CONTAINER_NAME} cannot start. Run: container system start`);
+    expect(f.sh.map((w) => w.slice(1, 3).join(" "))).toEqual(["system status"]);
+  });
+});
+
+describe("relay work status: the container line", () => {
+  const running = { bin: "/usr/local/bin/container", serviceRunning: true, container: { exists: true, running: true, state: "running", image: "relay-worker:0.5.0" } };
+  const down = { bin: "/usr/local/bin/container", serviceRunning: false, container: { exists: false, running: false } };
+  const current = { mode: "container", startsContainerSystem: true } as const;
+  const old = { mode: "container", startsContainerSystem: false } as const;
+  it("shows the container's row while the services run", () => {
+    expect(containerStatusLines(running, { loaded: true, shape: current })).toEqual([`container: ${CONTAINER_NAME} running (relay-worker:0.5.0); relay work container status for the lanes inside`]);
+  });
+  it("says the services are down and that the service brings them up itself", () => {
+    const [line, ...rest] = containerStatusLines(down, { loaded: true, shape: current });
+    expect(line).toContain(`Apple's container services are not running, so ${CONTAINER_NAME} cannot start`);
+    expect(line).toContain("The service starts them each time it starts; if this line stays, run: container system start");
+    expect(line).not.toContain("no relay-work container");
+    expect(rest).toEqual([]);
+  });
+  it("gives the command when nothing will start them: a service file from before relay did, or a service that is not loaded", () => {
+    const lines = containerStatusLines(down, { loaded: true, shape: old });
+    expect(lines[0]).toMatch(/cannot start\. Run: container system start$/);
+    expect(lines[1]).toContain("relay work --install --yes rewrites it");
+    expect(containerStatusLines(down, { loaded: false, shape: current })).toEqual([`container: Apple's container services are not running, so ${CONTAINER_NAME} cannot start. Run: container system start`]);
+    // and names the old file while everything still runs, before the restart that would take the worker offline
+    expect(containerStatusLines(running, { loaded: true, shape: old })[1]).toContain("stays offline after a restart of the Mac; relay work --install --yes rewrites it");
+  });
+  it("does not alarm a host-mode machine that only has the container CLI installed", () => {
+    expect(containerStatusLines(down, { loaded: true, shape: { mode: "host", startsContainerSystem: false } })).toEqual(["container: Apple's container services are not running (only the container tier needs them: container system start)"]);
+    expect(containerStatusLines(down, { loaded: false })[0]).toContain("only the container tier needs them");
+  });
+});
+
+describe("relay work --install on a machine whose service keeps the container running", () => {
+  const plist = () => join(userHome, "Library", "LaunchAgents", "house.kyro.relay.work.plist");
+  /** The LaunchAgent as relay wrote it before it started the container services itself. */
+  const OLD = ["<plist>", "<array>", ...["/usr/local/bin/container", "start", "--attach", CONTAINER_NAME].map((a) => `<string>${a}</string>`), "</array>", "</plist>", ""].join("\n");
+  const install = async (f: ReturnType<typeof fakeDeps>, ...args: string[]) => {
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "--install", ...args]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    out.mockRestore();
+    return printed;
+  };
+  const withOld = async (fn: () => Promise<void>) => {
+    mkdirSync(dirname(plist()), { recursive: true });
+    writeFileSync(plist(), OLD);
+    try {
+      await fn();
+    } finally {
+      rmSync(plist(), { force: true });
+    }
+  };
+  it("keeps the container tier: plans a rewrite of the service file only, and writes nothing without --yes", () =>
+    withOld(async () => {
+      const f = fakeDeps({ list: LIST_RUNNING_OLD, serviceLoaded: true });
+      const printed = await install(f);
+      expect(printed).toContain("this rewrites that file only");
+      expect(printed).toContain("system start --disable-kernel-install");
+      expect(printed).not.toContain("<string>work</string>"); // not a host-mode worker
+      expect(printed).toContain(`would run   /usr/local/bin/container stop ${CONTAINER_NAME}`);
+      expect(printed).toContain("re-run with --yes");
+      expect(readFileSync(plist(), "utf8")).toBe(OLD);
+      expect(f.run).toEqual([]);
+      expect(f.sh.map((w) => w.slice(0, 2).join(" "))).toEqual(["launchctl print"]);
+    }));
+  it("--yes writes the file that starts the container services, stops the container and reloads the service; no build, no recreate", () =>
+    withOld(async () => {
+      const f = fakeDeps({ list: LIST_RUNNING_OLD, serviceLoaded: true });
+      await install(f, "--yes");
+      expect(readFileSync(plist(), "utf8")).toContain("system start --disable-kernel-install");
+      expect(f.run).toEqual([]);
+      expect(f.sh.map((w) => (w[0] === "launchctl" ? `launchctl ${w[1]}` : w.slice(1).join(" ")))).toEqual(["launchctl print", "launchctl bootout", `stop ${CONTAINER_NAME}`, "launchctl bootstrap"]);
+      // and a second run has nothing to do
+      const again = fakeDeps({ list: LIST_RUNNING_OLD, serviceLoaded: true });
+      expect(await install(again, "--yes")).toContain("up to date");
+      expect(again.sh.map((w) => w.slice(0, 2).join(" "))).toEqual(["launchctl print"]);
+    }));
+  it("refuses worker options, which live in the container, and replaces the tier only when asked to", () =>
+    withOld(async () => {
+      await expect(install(fakeDeps(), "--lanes", "claude")).rejects.toThrow(/its options \(--lanes\) are baked into the container: pass --isolation container .* or --isolation host/);
+      const host = await install(fakeDeps(), "--isolation", "host");
+      expect(host).toContain("<string>work</string>");
+      expect(readFileSync(plist(), "utf8")).toBe(OLD);
+    }));
 });
 
 describe("relay work container login", () => {
