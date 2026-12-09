@@ -7,6 +7,12 @@
  * Access tokens are ordinary rows in `tokens` (name `oauth:<client name>`, 24 h, hash stored), so `findToken`, the
  * scope checks and `relay token ls|revoke` see them like any other token. Refresh tokens live in
  * `oauth_refresh_tokens` (90 d, hash stored, rotated on every use).
+ *
+ * A refresh is one transaction under a per-client lock: the old refresh token is spent only if the new pair exists,
+ * so a failure on the way leaves the grant as it was, and every decision reads rows nobody else is changing. The
+ * token a rotation just replaced is honoured one more time (see `REFRESH_REUSE_GRACE_SECONDS`), because the answer
+ * to a rotation can be lost and two processes of one client can race; any other used token that comes back is a leak
+ * and revokes the lineage.
  */
 import { randomBytes } from "node:crypto";
 import type { Db } from "../db/client.ts";
@@ -17,6 +23,13 @@ import { newUserCode, normalizeUserCode, opaqueSecret, parseScopeParam, redirect
 
 export const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
+/**
+ * The refresh token a rotation just replaced is honoured one more time, while the pair that rotation minted has not
+ * been rotated: for this long whatever happened (two processes of one client refreshing at the same moment), and
+ * after it only while that pair's access token was never presented (the answer was lost, so nobody holds it). The
+ * second presentation gets a pair of its own; the pair the grant does not continue on is revoked at the next rotation.
+ */
+export const REFRESH_REUSE_GRACE_SECONDS = 30;
 export const AUTH_CODE_TTL_SECONDS = 10 * 60;
 export const DEVICE_CODE_TTL_SECONDS = 15 * 60;
 export const DEVICE_POLL_INTERVAL_SECONDS = 5;
@@ -349,16 +362,37 @@ export interface TokenResponse {
   expires_at: string;
 }
 
+/**
+ * The scopes of a stored grant that still exist. A release can retire a scope while grants that carry it are live;
+ * such a grant keeps working with the rest, and one with nothing left must be authorized again.
+ */
+function liveScopes(stored: readonly string[]): TokenScope[] {
+  const scopes = stored.filter(isTokenScope);
+  if (!scopes.length) throw new OAuthError("invalid_grant", "None of the scopes this grant was given exist any more. Authorize again.");
+  return scopes;
+}
+
 /** Mint an access token (a `tokens` row) and its refresh token. `tokenName` is `oauth:<client name>`. */
-async function mint(db: Db, o: OAuthServerOptions, input: { tokenName: string; scopes: TokenScope[]; actor: string; clientId: string; rotatedFrom?: string | null }): Promise<{ response: TokenResponse; row: TokenRow }> {
+async function mint(db: Db, o: OAuthServerOptions, input: { tokenName: string; scopes: readonly string[]; actor: string; clientId: string; rotatedFrom?: string | null }): Promise<{ response: TokenResponse; row: TokenRow }> {
+  const scopes = liveScopes(input.scopes);
   const expiresAt = after(o, ACCESS_TOKEN_TTL_SECONDS);
-  const { token, row } = await createToken(db, { name: input.tokenName, scopes: input.scopes, createdBy: input.actor, expiresAt, clientId: input.clientId });
+  const { token, row } = await createToken(db, { name: input.tokenName, scopes, createdBy: input.actor, expiresAt, clientId: input.clientId });
   const refresh = opaqueSecret("rrt_");
-  await q.insertRefreshToken(db, { token: refresh, client_id: input.clientId, access_token_id: row.id, scopes: input.scopes, actor: input.actor, expires_at: after(o, REFRESH_TOKEN_TTL_SECONDS), rotated_from: input.rotatedFrom ?? null });
+  await q.insertRefreshToken(db, { token: refresh, client_id: input.clientId, access_token_id: row.id, scopes, actor: input.actor, expires_at: after(o, REFRESH_TOKEN_TTL_SECONDS), rotated_from: input.rotatedFrom ?? null });
   return {
-    response: { access_token: token, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_SECONDS, refresh_token: refresh, scope: scopeString(input.scopes), token_name: row.name, expires_at: expiresAt.toISOString() },
+    response: { access_token: token, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_SECONDS, refresh_token: refresh, scope: scopeString(scopes), token_name: row.name, expires_at: expiresAt.toISOString() },
     row,
   };
+}
+
+/**
+ * Revoke a lineage from `fromHash` down, with its access tokens; inside the refresh transaction, so it happens whole
+ * or not at all. Returns the access tokens that were still live.
+ */
+async function cutLineage(db: Db, fromHash: string): Promise<string[]> {
+  const live: string[] = [];
+  for (const id of await q.revokeRefreshLineage(db, fromHash)) if (await revokeTokenById(db, id)) live.push(id);
+  return live;
 }
 
 async function emit(db: Db, ev: { kind: (typeof ACCESS_EVENT_KINDS)[number]; actor: string; summary: string; payload: Record<string, unknown>; dedupe_key?: string }): Promise<void> {
@@ -405,32 +439,70 @@ export async function exchangeToken(db: Db, p: TokenParams, o: OAuthServerOption
   if (grant === GRANT_REFRESH_TOKEN) {
     const presented = str(p.refresh_token);
     if (!presented) throw new OAuthError("invalid_request", "refresh_token is required.");
-    const rt = await q.getRefreshToken(db, presented);
-    if (!rt) throw new OAuthError("invalid_grant", "Unknown refresh token.");
-    const client = await q.getClient(db, rt.client_id);
+    // Read once to know whose token this is; what is decided about it is decided again under the lock below.
+    const found = await q.getRefreshToken(db, presented);
+    if (!found) throw new OAuthError("invalid_grant", "Unknown refresh token.");
+    const client = await q.getClient(db, found.client_id);
     const presentedClient = str(p.client_id);
-    if (presentedClient && presentedClient !== rt.client_id) throw new OAuthError("invalid_grant", "The refresh token belongs to another client.");
+    if (presentedClient && presentedClient !== found.client_id) throw new OAuthError("invalid_grant", "The refresh token belongs to another client.");
     if (client?.has_secret && !(await q.clientSecretMatches(db, client.client_id, str(p.client_secret)))) throw new OAuthError("invalid_client", "client_secret does not match.", 401);
-    if (rt.revoked_at) throw new OAuthError("invalid_grant", "The refresh token was revoked.");
-    if (rt.used_at) {
-      // A second use means the token leaked: cut the whole lineage, access tokens included.
-      const ids = await q.revokeRefreshLineage(db, rt.token_hash);
-      for (const id of ids) await revokeTokenById(db, id);
-      await emit(db, { kind: "access.revoked", actor: rt.actor, summary: `Refresh token reuse detected for ${client?.name ?? rt.client_id}; lineage revoked`, payload: { client_id: rt.client_id, reason: "refresh_reuse", revoked_tokens: ids } });
-      throw new OAuthError("invalid_grant", "The refresh token was already used; the grant has been revoked. Authorize again.");
+    const who = client?.name ?? found.client_id;
+    const now = new Date(nowMs(o));
+    // One transaction under the client's lock. The token is spent only if the new pair exists: a failure rolls the
+    // spend back, so the client's next try is a first use, not a replay. A refusal that revokes something returns
+    // (and commits) instead of throwing; the others throw before anything is written.
+    const outcome = await db.transaction(async (tx): Promise<{ response: TokenResponse; replayed: boolean } | { refused: OAuthError; revoked: string[]; via?: string }> => {
+      await q.lockRefreshClient(tx, found.client_id);
+      const rt = (await q.getRefreshTokenByHash(tx, found.token_hash)) ?? found;
+      if (rt.revoked_at) {
+        const refused = new OAuthError("invalid_grant", "The refresh token was revoked.");
+        // Revoked and never used: a pair that was cut when the grant moved on along another one, or a token revoked
+        // by hand. Either way someone still holds a dead copy of this grant, so whatever was minted from the same
+        // parent goes too. For a grant with one branch that is nothing more than the token itself.
+        if (!rt.used_at && rt.rotated_from) return { refused, revoked: await cutLineage(tx, rt.rotated_from), via: "revoked_branch" };
+        throw refused;
+      }
+      // A used token is honoured again only as the one the last rotation replaced, and only once.
+      const replay = !!rt.used_at;
+      if (replay) {
+        const minted = await q.refreshSuccessors(tx, rt.token_hash);
+        const recent = now.getTime() - new Date(rt.used_at!).getTime() <= REFRESH_REUSE_GRACE_SECONDS * 1000;
+        // (no pair at all: a rotation from before rotations were atomic that spent the token and then failed)
+        const justReplaced = minted.length <= 1 && minted.every((m) => !m.rotated && (recent || !m.seen));
+        // Anything else means the token leaked: cut the whole lineage, access tokens included.
+        if (!justReplaced) return { refused: new OAuthError("invalid_grant", "The refresh token was already used; the grant has been revoked. Authorize again."), revoked: await cutLineage(tx, rt.token_hash) };
+      }
+      if (isPast(o, rt.expires_at)) throw new OAuthError("invalid_grant", "The refresh token expired.");
+      // Validate everything before spending the token: neither a bad request nor a scope retired since the grant was
+      // given may cost the grant.
+      const granted = liveScopes(rt.scopes);
+      const requested = str(p.scope) ? resolveScopes(p.scope, null, granted) : granted;
+      const over = requested.filter((s) => !granted.includes(s));
+      if (over.length) throw new OAuthError("invalid_scope", `A refresh may narrow scopes, not widen them: ${over.join(", ")}.`);
+      checkResource(o, p.resource);
+      if (!replay) {
+        // false only when the token was revoked (POST /oauth/revoke takes no lock) since the read above
+        if (!(await q.useRefreshToken(tx, rt.token_hash, now))) throw new OAuthError("invalid_grant", "The refresh token was revoked.");
+        if (rt.access_token_id) await revokeTokenById(tx, rt.access_token_id);
+        // The grant continues on this token: a pair minted beside it that nobody rotated is a dead end.
+        if (rt.rotated_from) for (const id of await q.revokeUnusedSiblings(tx, rt.token_hash, rt.rotated_from)) await revokeTokenById(tx, id);
+      }
+      // The new access token keeps the old one's name (an invite's token stays oauth:<invite name>).
+      const previous = rt.access_token_id ? await getTokenById(tx, rt.access_token_id) : undefined;
+      const { response } = await mint(tx, o, { tokenName: previous?.name ?? tokenNameFor(who), scopes: requested, actor: rt.actor, clientId: rt.client_id, rotatedFrom: rt.token_hash });
+      return { response, replayed: replay };
+    });
+    if ("refused" in outcome) {
+      // a branch that was already cut says nothing new when it is presented again
+      if (!outcome.via || outcome.revoked.length) {
+        const summary = outcome.via ? `A revoked refresh token of ${who} came back after the grant moved on; lineage revoked` : `Refresh token reuse detected for ${who}; lineage revoked`;
+        await emit(db, { kind: "access.revoked", actor: found.actor, summary, payload: { client_id: found.client_id, reason: "refresh_reuse", ...(outcome.via ? { via: outcome.via } : {}), revoked_tokens: outcome.revoked } });
+      }
+      throw outcome.refused;
     }
-    if (isPast(o, rt.expires_at)) throw new OAuthError("invalid_grant", "The refresh token expired.");
-    // Validate everything the client asked for before spending the token: a bad request must not cost the grant.
-    const requested = str(p.scope) ? resolveScopes(p.scope, null, rt.scopes) : (rt.scopes as TokenScope[]);
-    const over = requested.filter((s) => !rt.scopes.includes(s));
-    if (over.length) throw new OAuthError("invalid_scope", `A refresh may narrow scopes, not widen them: ${over.join(", ")}.`);
-    checkResource(o, p.resource);
-    if (!(await q.useRefreshToken(db, rt.token_hash))) throw new OAuthError("invalid_grant", "The refresh token was already used.");
-    // The new access token keeps the old one's name (an invite's token stays oauth:<invite name>).
-    const previous = rt.access_token_id ? await getTokenById(db, rt.access_token_id) : undefined;
-    if (rt.access_token_id) await revokeTokenById(db, rt.access_token_id);
-    const { response } = await mint(db, o, { tokenName: previous?.name ?? tokenNameFor(client?.name ?? rt.client_id), scopes: requested, actor: rt.actor, clientId: rt.client_id, rotatedFrom: rt.token_hash });
-    return response;
+    // The exception to single use leaves a row, so a pair issued this way is never invisible.
+    if (outcome.replayed) await emit(db, { kind: "access.granted", actor: found.actor, summary: `${who} presented the refresh token it had just replaced and received a second pair`, payload: { via: "refresh_replay", client_id: found.client_id, scopes: parseScopeParam(outcome.response.scope) } });
+    return outcome.response;
   }
 
   if (grant === GRANT_DEVICE_CODE) {

@@ -6,7 +6,7 @@ import { oauthError, oauthGate, oauthJson, oauthOptions, readParams } from "@/li
 export const dynamic = "force-dynamic";
 
 /**
- * The token endpoint: `authorization_code` (+ PKCE), `refresh_token` (rotated; a reused one revokes the lineage),
+ * The token endpoint: `authorization_code` (+ PKCE), `refresh_token` (rotated in one transaction; a reused one revokes the lineage, except the one just replaced, one more time),
  * `urn:ietf:params:oauth:grant-type:device_code` (answers authorization_pending / slow_down / access_denied /
  * expired_token while the person decides) and `urn:relay:invite` (a one-time code from `relay invite create`).
  * Access tokens live 24 hours and are rows in `tokens` named `oauth:<client name>`; refresh tokens live 90 days.

@@ -34,6 +34,7 @@ import {
   OAuthError,
   protectedResourceMetadata,
   registerClient,
+  REFRESH_REUSE_GRACE_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
   revokeToken,
   validateAuthorizeRequest,
@@ -180,7 +181,9 @@ describe("authorization code with PKCE", () => {
     await fails(exchangeToken(db, { grant_type: "refresh_token", refresh_token: t2.refresh_token, scope: "tasks:read memory:write" }, o), "invalid_scope");
     const t3 = await exchangeToken(db, { grant_type: "refresh_token", refresh_token: t2.refresh_token, scope: "tasks:read" }, o);
     expect(t3.scope).toBe("tasks:read");
-    // replaying t2's refresh token cuts t3 too
+    expect((await findToken(db, t3.access_token))?.scopes).toEqual(["tasks:read"]); // the client is using t3
+    // replaying t2's refresh token after the grace cuts t3 too
+    tick(REFRESH_REUSE_GRACE_SECONDS + 1);
     const e = await fails(exchangeToken(db, { grant_type: "refresh_token", refresh_token: t2.refresh_token }, o), "invalid_grant");
     expect(e.description).toMatch(/already used/);
     expect(await findToken(db, t3.access_token)).toBeUndefined();
@@ -354,6 +357,176 @@ describe("invites", () => {
       },
     });
     expect(redeemed.token_name).toBe("oauth:cli-invite");
+  });
+});
+
+describe("refresh rotation", () => {
+  const grant = async (name: string, scopes: string[] = ["feed:read", "tasks:read"]) => {
+    const i = await createInvite(db, { name, scopes, createdBy: "human:kyle" }, o);
+    return exchangeToken(db, { grant_type: GRANT_INVITE, invite: i.code }, o);
+  };
+  const refresh = (refresh_token: string, on: Db = db) => exchangeToken(on, { grant_type: "refresh_token", refresh_token }, o);
+  const rowOf = async (token: string) => (await oauthDb.getRefreshToken(db, token))!;
+  const reuseEvents = async () => (await seen()).filter((e) => e.kind === "access.revoked" && e.payload.reason === "refresh_reuse");
+
+  it("a grant that carries a scope retired since it was given refreshes with the scopes that are left", async () => {
+    // what cut a real grant: its row listed work:claim and webhooks:write, which a later release no longer knew
+    const t = await grant("retired-scopes");
+    await db.query("UPDATE oauth_refresh_tokens SET scopes = scopes || ARRAY['work:claim', 'webhooks:write'] WHERE token_hash = $1", [(await rowOf(t.refresh_token)).token_hash]);
+    const t2 = await refresh(t.refresh_token);
+    expect(t2.scope).toBe("feed:read tasks:read");
+    expect((await findToken(db, t2.access_token))?.scopes).toEqual(["feed:read", "tasks:read"]);
+    expect((await rowOf(t2.refresh_token)).scopes).toEqual(["feed:read", "tasks:read"]);
+
+    // nothing left of the grant: refused before the token is spent, and nothing is revoked
+    await db.query("UPDATE oauth_refresh_tokens SET scopes = ARRAY['work:claim'] WHERE token_hash = $1", [(await rowOf(t2.refresh_token)).token_hash]);
+    const e = await fails(refresh(t2.refresh_token), "invalid_grant");
+    expect(e.description).toMatch(/exist any more/);
+    expect(await rowOf(t2.refresh_token)).toMatchObject({ used_at: null, revoked_at: null });
+    expect(await findToken(db, t2.access_token)).toBeDefined();
+  });
+
+  it("a rotation that fails on the way leaves the refresh token unspent", async () => {
+    const t = await grant("half-rotation");
+    // a database that loses the insert of the new refresh token, as a dropped connection or a thrown error would
+    const breaking = (inner: Db): Db => ({
+      ...inner,
+      query: ((sql: string, params?: unknown[]) => (sql.includes("INSERT INTO oauth_refresh_tokens") ? Promise.reject(new Error("connection lost")) : inner.query(sql, params))) as Db["query"],
+      transaction: (fn) => inner.transaction((tx) => fn(breaking(tx))),
+    });
+    mark = await newest();
+    await expect(refresh(t.refresh_token, breaking(db))).rejects.toThrow("connection lost");
+    expect(await rowOf(t.refresh_token)).toMatchObject({ used_at: null, revoked_at: null });
+    expect(await findToken(db, t.access_token)).toBeDefined(); // the old access token was not revoked for nothing
+    // the client's next try is a first use, not a replay
+    const t2 = await refresh(t.refresh_token);
+    expect(await findToken(db, t2.access_token)).toBeDefined();
+    expect(await reuseEvents()).toHaveLength(0);
+  });
+
+  it("a retired scope does not break the other grants either", async () => {
+    const i = await createInvite(db, { name: "retired-invite", scopes: ["feed:read", "tasks:read"], createdBy: "human:kyle" }, o);
+    await db.query("UPDATE invites SET scopes = scopes || ARRAY['work:claim'] WHERE id = $1", [i.invite.id]);
+    expect((await exchangeToken(db, { grant_type: GRANT_INVITE, invite: i.code }, o)).scope).toBe("feed:read tasks:read");
+  });
+
+  it("a token that was spent with no pair to show for it (a rotation from before they were atomic) still refreshes", async () => {
+    const t = await grant("half-spent");
+    await db.query("UPDATE oauth_refresh_tokens SET used_at = now() - interval '2 days' WHERE token_hash = $1", [(await rowOf(t.refresh_token)).token_hash]);
+    mark = await newest();
+    const t2 = await refresh(t.refresh_token);
+    expect(await findToken(db, t2.access_token)).toBeDefined();
+    expect(await reuseEvents()).toHaveLength(0);
+  });
+
+  it("honours the token a rotation just replaced one more time, then cuts the pair the grant did not continue on", async () => {
+    const t = await grant("lost-answer");
+    const lost = await refresh(t.refresh_token); // the answer never reaches the client
+    tick(REFRESH_REUSE_GRACE_SECONDS - 1);
+    mark = await newest();
+    const t2 = await refresh(t.refresh_token); // so it presents the same token again
+    expect(t2.refresh_token).not.toBe(lost.refresh_token);
+    expect(t2.token_name).toBe("oauth:lost-answer");
+    expect(await findToken(db, t2.access_token)).toBeDefined();
+    // the exception to single use leaves a row in the feed
+    expect((await seen()).filter((e) => e.kind === "access.granted" && e.payload.via === "refresh_replay")).toHaveLength(1);
+    // the grant moves on along t2: the pair nobody used is revoked
+    const t3 = await refresh(t2.refresh_token);
+    expect((await rowOf(lost.refresh_token)).revoked_at).not.toBeNull();
+    expect(await findToken(db, lost.access_token)).toBeUndefined();
+    expect(await findToken(db, t3.access_token)).toBeDefined();
+  });
+
+  it("a lost answer is recoverable after the grace too, as long as the lost pair was never used", async () => {
+    const t = await grant("lost-overnight");
+    await refresh(t.refresh_token); // the answer is lost; the machine sleeps
+    tick(10 * 60);
+    mark = await newest();
+    const t2 = await refresh(t.refresh_token);
+    expect(await findToken(db, t2.access_token)).toBeDefined();
+    expect(await reuseEvents()).toHaveLength(0);
+  });
+
+  it("one more time means once: a third presentation is reuse", async () => {
+    const t = await grant("three-times");
+    const a = await refresh(t.refresh_token);
+    const b = await refresh(t.refresh_token);
+    mark = await newest();
+    expect((await fails(refresh(t.refresh_token), "invalid_grant")).description).toMatch(/already used/);
+    expect(await findToken(db, a.access_token)).toBeUndefined();
+    expect(await findToken(db, b.access_token)).toBeUndefined();
+    expect(await reuseEvents()).toHaveLength(1);
+  });
+
+  it("two refreshes of one token at the same moment both get a pair and the grant survives", async () => {
+    const t = await grant("same-moment");
+    mark = await newest();
+    const [a, b] = await Promise.all([refresh(t.refresh_token), refresh(t.refresh_token)]);
+    expect(a.refresh_token).not.toBe(b.refresh_token);
+    // both processes are at work with what they got
+    expect(await findToken(db, a.access_token)).toBeDefined();
+    expect(await findToken(db, b.access_token)).toBeDefined();
+    const next = await refresh(b.refresh_token);
+    expect(await findToken(db, next.access_token)).toBeDefined();
+    expect(await findToken(db, a.access_token)).toBeUndefined();
+    expect(await reuseEvents()).toHaveLength(0);
+  });
+
+  it("reuse detection still fires after the grace once the new pair is in use", async () => {
+    const t = await grant("late-replay");
+    const t2 = await refresh(t.refresh_token);
+    expect(await findToken(db, t2.access_token)).toBeDefined(); // the client received t2 and uses it
+    tick(REFRESH_REUSE_GRACE_SECONDS + 1);
+    mark = await newest();
+    const e = await fails(refresh(t.refresh_token), "invalid_grant");
+    expect(e.description).toMatch(/already used/);
+    expect(await findToken(db, t2.access_token)).toBeUndefined();
+    expect((await fails(refresh(t2.refresh_token), "invalid_grant")).description).toMatch(/revoked/);
+    expect(await reuseEvents()).toHaveLength(1);
+  });
+
+  it("reuse detection still fires at once for a token the grant has moved on past", async () => {
+    const t = await grant("old-ancestor");
+    const t2 = await refresh(t.refresh_token);
+    const t3 = await refresh(t2.refresh_token); // t2 was rotated: t is no longer the token just replaced
+    mark = await newest();
+    const e = await fails(refresh(t.refresh_token), "invalid_grant");
+    expect(e.description).toMatch(/already used/);
+    expect(await findToken(db, t3.access_token)).toBeUndefined();
+    await fails(refresh(t3.refresh_token), "invalid_grant");
+    expect(await reuseEvents()).toHaveLength(1);
+  });
+
+  it("a cut pair that comes back means the grant went two ways: every branch is revoked, once", async () => {
+    const t = await grant("forked");
+    const a = await refresh(t.refresh_token);
+    const b = await refresh(t.refresh_token); // a second holder of the same grant
+    const a2 = await refresh(a.refresh_token); // one holder moves on, which cuts b
+    mark = await newest();
+    expect((await fails(refresh(b.refresh_token), "invalid_grant")).description).toMatch(/revoked/);
+    expect(await findToken(db, a2.access_token)).toBeUndefined();
+    await fails(refresh(a2.refresh_token), "invalid_grant");
+    await fails(refresh(b.refresh_token), "invalid_grant");
+    const events = await reuseEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload.via).toBe("revoked_branch");
+  });
+
+  it("a token revoked by hand: presenting it costs a grant with one branch nothing, and cuts a pair minted beside it", async () => {
+    const t = await grant("by-hand");
+    const t2 = await refresh(t.refresh_token);
+    await revokeToken(db, t2.refresh_token, o);
+    mark = await newest();
+    await fails(refresh(t2.refresh_token), "invalid_grant");
+    expect(await reuseEvents()).toHaveLength(0);
+    // with a second pair from the same parent alive, the rule cannot tell "revoked by hand" from "cut at a rotation"
+    const u = await grant("by-hand-two");
+    const a = await refresh(u.refresh_token);
+    const b = await refresh(u.refresh_token);
+    await revokeToken(db, b.refresh_token, o);
+    await fails(refresh(b.refresh_token), "invalid_grant");
+    expect(await findToken(db, a.access_token)).toBeUndefined();
+    expect((await reuseEvents())[0]?.payload.via).toBe("revoked_branch");
   });
 });
 
