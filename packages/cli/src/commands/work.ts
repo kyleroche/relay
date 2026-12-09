@@ -33,7 +33,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
 import { log, onPath, openReady } from "./_common.ts";
-import { bwrapProbe, containerReport, detectLanes, inContainer } from "./probes.ts";
+import { bwrapProbe, containerReport, detectLanes, inContainer, workerMemoryNotice } from "./probes.ts";
 
 interface WorkOptions {
   once?: boolean;
@@ -312,6 +312,8 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       // nested sandbox) or a paid run's microVM is the boundary and holds nothing but what was put in it
       const commandSandbox = inside ? sandbox : !gateway;
       const { session, where } = await openWorkBoard();
+      const memoryOff = gateway ? undefined : workerMemoryNotice(loadConfig());
+      if (memoryOff) out(memoryOff);
       out(`relay work ${version}: ${name} serving ${serving.join(", ")} from ${where}; jobs=${jobs}, ${o.once ? "once" : `waiting on the board, looking again every ${Math.round(IDLE_WAIT_MS / 60_000)}m`}, sandbox ${sandbox ? "on" : inside ? "container" : "OFF"}, log ${workLogPath()}`);
       try {
         const r = await runWorker({
@@ -368,6 +370,8 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       console.log(`service:  ${installed ? (loaded ? "installed and loaded" : "installed, not loaded") : "not installed"}${installed ? ` (${mode} mode)` : ""} (${p.path})`);
       if (container) console.log(`container: ${container.container.exists ? `${CONTAINER_NAME} ${container.container.state ?? "unknown"}${container.container.image ? ` (${container.container.image})` : ""}; relay work container status for the lanes inside` : `no ${CONTAINER_NAME} container (relay work --isolation container --install)`}`);
       console.log(`board:    ${where}`);
+      const memoryOff = workerMemoryNotice(loadConfig());
+      if (memoryOff) console.log(`memory:   ${memoryOff}`);
       if (error) console.log(`workers:  unavailable (${error})`);
       else if (!workers.length) console.log("workers:  none registered yet; run `relay work` or `relay work --install --yes`");
       else {
@@ -904,6 +908,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     if (stateNow.exists) console.log(`would run   ${c.stop.join(" ")}; ${c.remove.join(" ")}  (recreated from the new image with today's flags; the volume keeps the logins)`);
     console.log(`would run   ${c.create.join(" ")}${carried.length ? `  (carried over: ${carried.join(", ")})` : ""}`);
     console.log(`would run   ${c.start.join(" ")}`);
+    if (haveVolume) console.log(`would run   ${c.exec(["relay", "db", "upgrade"]).join(" ")}  (carries the volume's database across when an older relay's PostgreSQL wrote it; nothing otherwise)`);
     console.log(`would run   ${c.credentials.join(" ")}  (a site token in the volume means no device flow)`);
     if (now?.credentials) console.log(`site        joined as ${joinedAs(now.doctor)} (kept: ${CONTAINER_CREDENTIALS} is in the volume)`);
     else if (!site) console.log(`site        none in the volume yet${now ? "" : " as far as this Mac can tell"}: pass --site <url> (or put this Mac in site mode) and relay setup --site runs inside`);
@@ -952,6 +957,15 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     {
       const r = deps.sh(c.start, { timeoutMs: 120_000 });
       if (!r.ok) throw new Error(`${bin} start failed: ${r.out.split("\n")[0] ?? ""}`);
+    }
+    // a volume an older relay used holds a database the new image's engine refuses: the one command, run inside
+    if (haveVolume) {
+      const r = deps.sh(c.exec(["relay", "db", "upgrade"]), { timeoutMs: 300_000 });
+      const lines = r.out.split("\n");
+      // a failure's own words start at `relay: …` on stderr, after the progress lines; a success prints what it did first
+      const said = lines.findIndex((l) => l.startsWith("relay: "));
+      if (!r.ok) log(`relay db upgrade inside failed: ${lines.slice(Math.max(said, 0)).map((l) => l.trim()).join(" ").slice(0, 600)}\n        retry with: relay work container shell, then relay db upgrade`);
+      else if (!/^nothing to upgrade/.test(r.out)) log(`database in the volume: ${lines[0]}`);
     }
     let after = probeInside(c);
     if (after.credentials) log(`site: joined as ${joinedAs(after.doctor)} (kept)`);
