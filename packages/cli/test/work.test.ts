@@ -71,17 +71,57 @@ const DOCTOR_ALL = DOCTOR_PARTIAL.replace("ok    login:fx      connected: codex"
 /** The stand-in for `fx login` inside the container: prints an authorize URL for FAKE_PORT, then waits for the code on stdin (fixtures/fake-fx-login.mjs). */
 const FAKE_FX = resolve(import.meta.dirname, "fixtures", "fake-fx-login.mjs");
 
+/** How the fake launchd behaves beyond "the service is loaded or not". */
+interface FakeLaunchd {
+  /** After a bootout, this many `launchctl print` calls still find the service: the old process is exiting. */
+  exitsAfterLooks?: number;
+  /** This many bootstraps into the gui domain fail with error 5 although the label is free. */
+  bootstrapFails?: number;
+  /** Nobody is logged in on the Mac's screen: there is no gui domain. */
+  noSession?: boolean;
+  userDomainFails?: boolean;
+}
+
 /**
  * A `container` CLI that answers the probes (including the ones inside the container) and records everything else.
  * `login` adds a fake fx process in place of `container exec … fx login` (its port, code and behaviour from `fx`) and
  * a fake browser: what `open <url>` does, usually a fetch of the redirect to the listener on this machine.
  */
-function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
+function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; launchd?: FakeLaunchd; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
   const sh: string[][] = [];
   const run: string[][] = [];
   const spawned: string[][] = [];
   const children: ChildProcess[] = [];
+  const pauses: number[] = [];
+  // launchd as the install path meets it: a service that is loaded, one that was booted out and is still exiting
+  // (`print` finds it and a bootstrap of its label fails), and a label that is free
+  const l = opts.launchd ?? {};
+  let loaded = !!opts.serviceLoaded;
+  let exiting = 0;
+  let refusals = l.bootstrapFails ?? 0;
+  const launchctl = (words: string[]): { ok: boolean; out: string } => {
+    const [, verb, target] = words;
+    if (verb === "print") {
+      if (l.noSession) return { ok: false, out: `Bad request.\nCould not find domain for user gui: ${target!.split("/")[1]}` };
+      if (loaded || exiting-- > 0) return { ok: true, out: `${target} = {\n\tstate = running\n}` };
+      return { ok: false, out: `Bad request.\nCould not find service "house.kyro.relay.work" in domain for user gui: ${target!.split("/")[1]}` };
+    }
+    if (verb === "bootout") {
+      if (!loaded) return { ok: false, out: "Boot-out failed: 3: No such process" };
+      loaded = false;
+      exiting = l.exitsAfterLooks ?? 0;
+      return { ok: true, out: "" };
+    }
+    if (verb === "bootstrap") {
+      const io = { ok: false, out: "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors." };
+      if (target!.startsWith("user/")) return l.userDomainFails ? io : { ok: true, out: "" };
+      if (l.noSession || loaded || exiting > 0 || refusals-- > 0) return io;
+      loaded = true;
+    }
+    return { ok: true, out: "" };
+  };
   const deps: WorkDeps = {
+    pause: (ms) => void pauses.push(ms),
     sh(words) {
       sh.push(words);
       const [, sub, sub2] = words;
@@ -95,7 +135,7 @@ function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: 
       if (sub === "exec" && words.includes("test")) return { ok: !!opts.credentials, out: "" };
       // doctor exits 1 while a login is missing; the report is its output either way
       if (sub === "exec" && words.includes("doctor")) return { ok: opts.doctor === DOCTOR_ALL, out: opts.doctor ?? "" };
-      if (words[0] === "launchctl" && words[1] === "print") return { ok: !!opts.serviceLoaded, out: opts.serviceLoaded ? "" : "not loaded" };
+      if (words[0] === "launchctl") return launchctl(words);
       return { ok: true, out: "" };
     },
     run(words) {
@@ -116,7 +156,7 @@ function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: 
     onPath: (bin) => (bin === "container" && opts.hasContainer !== false ? "/usr/local/bin/container" : undefined),
     platform: "darwin",
   };
-  return { deps, sh, run, spawned, children };
+  return { deps, sh, run, spawned, children, pauses };
 }
 
 /** A port nothing listens on right now. */
@@ -457,7 +497,7 @@ describe("relay work --install on a machine whose service keeps the container ru
       await install(f, "--yes");
       expect(readFileSync(plist(), "utf8")).toContain("system start --disable-kernel-install");
       expect(f.run).toEqual([]);
-      expect(f.sh.map((w) => (w[0] === "launchctl" ? `launchctl ${w[1]}` : w.slice(1).join(" ")))).toEqual(["launchctl print", "launchctl bootout", `stop ${CONTAINER_NAME}`, "launchctl bootstrap"]);
+      expect(f.sh.map((w) => (w[0] === "launchctl" ? `launchctl ${w[1]}` : w.slice(1).join(" ")))).toEqual(["launchctl print", "launchctl bootout", "launchctl print", `stop ${CONTAINER_NAME}`, "launchctl bootstrap"]);
       // and a second run has nothing to do
       const again = fakeDeps({ list: LIST_RUNNING_OLD, serviceLoaded: true });
       expect(await install(again, "--yes")).toContain("up to date");
@@ -470,6 +510,90 @@ describe("relay work --install on a machine whose service keeps the container ru
       expect(host).toContain("<string>work</string>");
       expect(readFileSync(plist(), "utf8")).toBe(OLD);
     }));
+});
+
+describe("relay work --install --yes on macOS, over a service that is loaded", () => {
+  const plist = () => join(userHome, "Library", "LaunchAgents", "house.kyro.relay.work.plist");
+  afterEach(() => rmSync(plist(), { force: true }));
+  const uid = process.getuid!();
+  const install = async (f: ReturnType<typeof fakeDeps>) => {
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    let thrown: Error | undefined;
+    await program(f.deps).parseAsync(["node", "relay", "work", "--install", "--yes"]).catch((e: Error) => (thrown = e));
+    const printed = [...out.mock.calls, ...err.mock.calls].map((c) => String(c[0])).join("\n");
+    return { printed, thrown, launchctl: f.sh.filter((w) => w[0] === "launchctl").map((w) => `${w[1]} ${w[2]!.replace(String(uid), "<uid>")}`) };
+  };
+  const LABEL = "house.kyro.relay.work";
+
+  it("waits after the bootout until launchd no longer has the service, then bootstraps once into the gui domain", async () => {
+    // the Mac mini of 2026-12-09: the old worker was still stopping when the bootstrap ran
+    const f = fakeDeps({ serviceLoaded: true, launchd: { exitsAfterLooks: 3 } });
+    const r = await install(f);
+    expect(r.thrown).toBeUndefined();
+    expect(r.launchctl).toEqual([`bootout gui/<uid>/${LABEL}`, ...Array(4).fill(`print gui/<uid>/${LABEL}`), "bootstrap gui/<uid>"]);
+    expect(f.pauses).toEqual([500, 500, 500]);
+    expect(r.printed).toContain("waiting for the previous service to stop");
+    expect(r.printed).not.toMatch(/user domain|log in on the Mac/);
+  });
+  it("does not wait when nothing was loaded", async () => {
+    const f = fakeDeps();
+    const r = await install(f);
+    expect(r.launchctl).toEqual([`bootout gui/<uid>/${LABEL}`, `print gui/<uid>/${LABEL}`, "bootstrap gui/<uid>"]);
+    expect(f.pauses).toEqual([]);
+    expect(readFileSync(plist(), "utf8")).toContain("<string>work</string>");
+  });
+  it("tries the bootstrap again when it fails although the user has a desktop session, and never leaves the gui domain", async () => {
+    const f = fakeDeps({ serviceLoaded: true, launchd: { bootstrapFails: 2 } });
+    const r = await install(f);
+    expect(r.thrown).toBeUndefined();
+    expect(r.launchctl).toEqual([`bootout gui/<uid>/${LABEL}`, `print gui/<uid>/${LABEL}`, "bootstrap gui/<uid>", `print gui/<uid>/${LABEL}`, "bootstrap gui/<uid>", "bootstrap gui/<uid>"]);
+    expect(f.pauses).toEqual([1000, 1000]);
+    expect(r.printed).not.toMatch(/user domain|log in on the Mac/);
+  });
+  it("gives up after the wait and the retries with what launchd holds, not with advice to log in", async () => {
+    const f = fakeDeps({ serviceLoaded: true, launchd: { exitsAfterLooks: 1000 } });
+    const r = await install(f);
+    expect(f.pauses.filter((ms) => ms === 500)).toHaveLength(60); // 30 s
+    expect(f.pauses.filter((ms) => ms === 1000)).toHaveLength(5);
+    expect(r.printed).toContain("has not stopped after 30s");
+    expect(r.thrown?.message).toMatch(/launchctl bootstrap gui\/\d+ .* failed 6 times: Bootstrap failed: 5: Input\/output error\. This user has a desktop session, so no login is missing; the previous service has not finished stopping/);
+    expect(r.thrown?.message).toContain(`launchctl print gui/${uid}/${LABEL} shows what launchd holds`);
+    expect(r.thrown?.message).not.toMatch(/log in on the Mac/);
+    expect(r.launchctl.some((w) => w.startsWith("bootstrap user/"))).toBe(false);
+  });
+  it("names the file when the label is free and launchd still refuses it", async () => {
+    const r = await install(fakeDeps({ launchd: { bootstrapFails: 100 } }));
+    expect(r.thrown?.message).toMatch(/no login is missing; launchd refuses the file, or has not let go of the previous service yet/);
+    expect(r.launchctl.some((w) => w.startsWith("bootstrap user/"))).toBe(false);
+  });
+  it("falls back to the user domain only when there is no gui domain, at once, and says so", async () => {
+    const f = fakeDeps({ launchd: { noSession: true } });
+    const r = await install(f);
+    expect(r.thrown).toBeUndefined();
+    expect(r.launchctl).toEqual([`bootout gui/<uid>/${LABEL}`, `print gui/<uid>/${LABEL}`, "bootstrap gui/<uid>", `print gui/<uid>/${LABEL}`, "bootstrap user/<uid>"]);
+    expect(f.pauses).toEqual([]);
+    expect(r.printed).toContain("loaded into the user domain: no desktop session for this user");
+  });
+  it("tells the user to log in on the screen only when there is no gui domain and the user domain refuses too", async () => {
+    const r = await install(fakeDeps({ launchd: { noSession: true, userDomainFails: true } }));
+    expect(r.thrown?.message).toMatch(/\(and user domain: Bootstrap failed: 5: Input\/output error\); this user has no desktop session: log in on the Mac's screen as this user once, then re-run/);
+  });
+});
+
+describe("relay work container start, with the service already loaded", () => {
+  const plist = () => join(userHome, "Library", "LaunchAgents", "house.kyro.relay.work.plist");
+  afterEach(() => rmSync(plist(), { force: true }));
+  it("leaves it loaded in the gui domain: no second copy in the user domain", async () => {
+    mkdirSync(dirname(plist()), { recursive: true });
+    writeFileSync(plist(), "<plist><string>system start</string><string>--attach</string></plist>\n");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fakeDeps({ serviceLoaded: true });
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "start"]);
+    expect(f.sh.filter((w) => w[0] === "launchctl").map((w) => w[1])).toEqual(["bootstrap", "print"]);
+    expect(f.pauses).toEqual([]);
+  });
 });
 
 describe("relay work container login", () => {

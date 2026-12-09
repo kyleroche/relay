@@ -77,6 +77,38 @@ export function serviceFileShape(text: string): { mode: "host" | "container"; st
   return { mode, startsContainerSystem: mode === "container" && /system start/.test(text) };
 }
 
+/**
+ * What launchd holds for the LaunchAgent, read from the result of the plan's `status` command
+ * (`launchctl print gui/<uid>/<label>`):
+ *
+ * - `loaded`: the service is registered. That includes one that was booted out and is still exiting.
+ * - `absent`: the gui domain exists and has no such service ("Could not find service …", exit 113).
+ * - `no-session`: there is no gui domain, so this user has no desktop session ("Could not find domain for user gui:
+ *   <uid>", exit 112): an SSH login on a Mac nobody is logged in to on screen.
+ * - `unknown`: launchctl failed some other way.
+ */
+export type LaunchdState = "loaded" | "absent" | "no-session" | "unknown";
+
+export function launchdState(r: { ok: boolean; out: string }): LaunchdState {
+  if (r.ok) return "loaded";
+  if (/could not find service/i.test(r.out)) return "absent";
+  if (/could not find domain/i.test(r.out)) return "no-session";
+  return "unknown";
+}
+
+/**
+ * Replacing a loaded LaunchAgent. `launchctl bootout` returns while the old process is still exiting (a worker ends
+ * its claims first), and until launchd has dropped the label, a bootstrap of the same label fails with "5:
+ * Input/output error", in the gui domain and in the user domain alike. So an install polls `status` after the
+ * bootout until the service is `absent`. launchd kills a job that has not exited 20 s after its SIGTERM (the default
+ * ExitTimeOut, which the plist does not change), so the wait is bounded a little above that.
+ */
+export const SERVICE_STOP_WAIT_MS = 30_000;
+export const SERVICE_STOP_POLL_MS = 500;
+/** A bootstrap that fails while the user does have a desktop session is tried again this many times, this far apart. */
+export const SERVICE_LOAD_RETRIES = 5;
+export const SERVICE_LOAD_RETRY_MS = 1_000;
+
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function servicePlan(spec: ServiceSpec): ServicePlan {

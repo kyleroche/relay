@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONTAINER_SERVICE_SCRIPT, containerServiceArgv, serviceFileShape, servicePlan } from "../src/work/service.ts";
+import { CONTAINER_SERVICE_SCRIPT, containerServiceArgv, launchdState, SERVICE_STOP_WAIT_MS, serviceFileShape, servicePlan } from "../src/work/service.ts";
 import { fxLoginWords, isLoginProvider, LOGIN_PROVIDERS, loginDonePage, manualLoginSteps, OAUTH_PROVIDERS, parseLoginCallback, parseLoginUrl, replayUrl } from "../src/work/login.ts";
 import {
   CONTAINER_LOGIN_COMMAND,
@@ -40,6 +40,17 @@ describe("service files", () => {
     expect(p.content).toContain("<key>RELAY_HOME</key><string>/Users/relay/.harness</string>");
     expect(p.load).toEqual([["launchctl", "bootstrap", "gui/502", p.path]]);
     expect(p.unload[0]).toEqual(["launchctl", "bootout", "gui/502/house.kyro.relay.work"]);
+    // what an install polls after the bootout, before it bootstraps the same label again
+    expect(p.status).toEqual(["launchctl", "print", "gui/502/house.kyro.relay.work"]);
+  });
+  it("macOS: reads from `launchctl print` whether the service is still there and whether the user has a desktop session", () => {
+    // the answers of launchctl on macOS 27, for a loaded service, a free label, and a uid with no gui domain
+    expect(launchdState({ ok: true, out: "gui/501/house.kyro.relay.work = {\n\tstate = running\n}" })).toBe("loaded");
+    expect(launchdState({ ok: false, out: 'Bad request.\nCould not find service "house.kyro.relay.work" in domain for user gui: 501' })).toBe("absent");
+    expect(launchdState({ ok: false, out: "Bad request.\nCould not find domain for user gui: 599" })).toBe("no-session");
+    expect(launchdState({ ok: false, out: "spawnSync launchctl ENOENT" })).toBe("unknown");
+    // launchd kills a job 20 s after its SIGTERM; the wait for a booted-out service must outlast that
+    expect(SERVICE_STOP_WAIT_MS).toBeGreaterThan(20_000);
   });
   it("Linux: a systemd user unit that restarts and appends to the log", () => {
     const p = servicePlan({ ...base, platform: "linux", userHome: "/home/relay", home: "/home/relay/.harness" });

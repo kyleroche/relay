@@ -727,7 +727,12 @@ in its own tier.
 - **macOS**: `~/Library/LaunchAgents/house.kyro.relay.work.plist`, loaded with `launchctl bootstrap gui/<uid>`.
   A LaunchAgent runs in your user session, which is where the vendor CLIs keep their keychain logins (a LaunchDaemon
   would not see them). It runs while you are logged in: enable automatic login or keep a session open on a machine
-  that must stay available, and disable sleep in System Settings → Energy.
+  that must stay available, and disable sleep in System Settings → Energy. An install over a service that is
+  already loaded runs `launchctl bootout` first and then waits, up to 30 seconds, until `launchctl print` no longer
+  finds the old service: `bootout` returns while the old worker is still stopping, and until launchd has dropped the
+  label a `bootstrap` of it fails with "5: Input/output error". A bootstrap that still fails is tried again a few
+  times. Only when `launchctl print` reports no `gui/<uid>` domain at all (SSH onto a Mac nobody is logged in to on
+  screen) is the service loaded into `user/<uid>` instead, where it lasts as long as that login.
 - **Linux**: `~/.config/systemd/user/relay-work.service`, enabled with `systemctl --user enable --now`. Run
   `loginctl enable-linger $USER` once so the user manager starts at boot without a login.
 
@@ -864,6 +869,10 @@ Claude Code cloud sessions) are not lanes: nothing on the board or the site hand
   bakes it into the service when it is set at install time).
 - The service does not start on macOS: `launchctl print gui/$(id -u)/house.kyro.relay.work` shows the last exit
   status; `tail -f ~/.harness/work.log` the reason (usually a login or a PATH without the CLIs).
+- `relay work --install --yes` ends with `launchctl bootstrap … failed 6 times` and "This user has a desktop
+  session": the service it replaced had not finished stopping after the wait (the log's last line is `stopping: no
+  new claims; waiting for running jobs`), or launchd refuses the file. Run the same command again once
+  `launchctl print gui/$(id -u)/house.kyro.relay.work` says it could not find the service.
 - Container mode: the log says `waiting: no board yet` or `no lanes yet`; the worker inside is up and waits for
   its Vercel login (`relay work container login vercel`) or the vendor logins (`relay work container login all`
   makes every one that is missing). The service's log on the Mac says `attach is currently unsupported on already
