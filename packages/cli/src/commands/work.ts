@@ -31,7 +31,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSy
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
+import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, launchdState, SERVICE_LOAD_RETRIES, SERVICE_LOAD_RETRY_MS, SERVICE_STOP_POLL_MS, SERVICE_STOP_WAIT_MS, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect, type ServicePlan } from "@relay/core";
 import { log, onPath, openReady } from "./_common.ts";
 import { bwrapProbe, containerReport, detectLanes, inContainer, type ContainerReport } from "./probes.ts";
 
@@ -72,7 +72,12 @@ export interface WorkDeps {
   spawn?: (words: string[]) => ChildProcess;
   /** The login ports the container publishes to this Mac's loopback (default LOGIN_CALLBACK_PORTS); tests hold their own. */
   publishedPorts?: readonly number[];
+  /** Block for this long between two looks at launchd while a service is replaced (default: really wait); tests record it. */
+  pause?: (ms: number) => void;
 }
+
+/** A blocking wait: the install path is synchronous, like the `sh` calls around it. */
+const defaultPause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 const defaultSpawn = (words: string[]): ChildProcess => spawn(words[0]!, words.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
 
@@ -475,7 +480,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       const c = needContainer();
       const p = plan({ jobs: "1" }, deps, c.bin);
       if (existsSync(p.path)) {
-        loadService(p.load, { tolerateLoaded: true });
+        loadService(p, { tolerateLoaded: true });
         log(`service loaded (${p.path}); it runs: ${c.plan.attach.join(" ")}`);
         if (!installedShape()?.startsContainerSystem) log(SERVICE_FILE_OLD);
         return;
@@ -777,10 +782,10 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     if (!o.yes) return console.log("\nre-run with --yes to write the file and restart the service");
     writeFileSync(p.path, p.content);
     log(`wrote ${p.path}`);
-    deps.sh(p.unload[0]!);
+    unloadService(p);
     // fails when the container is already stopped or the services are down; the service starts both
     deps.sh(c.plan.stop, { timeoutMs: 60_000 });
-    loadService(p.load);
+    loadService(p);
     log(`service running; it starts Apple's container services, then ${c.plan.attach.join(" ")}. Check with: relay work status`);
   }
 
@@ -811,38 +816,78 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     writeFileSync(p.path, p.content);
     log(`wrote ${p.path}`);
     // a reload: stop the previous registration first so bootstrap does not refuse the duplicate
-    if (deps.platform === "darwin") deps.sh(p.unload[0]!);
-    loadService(p.load);
+    if (deps.platform === "darwin") unloadService(p);
+    loadService(p);
     log(`service running; follow it with: tail -f ${p.logPath}; check with: relay work status`);
   }
 
   /**
-   * Load the service. On macOS a LaunchAgent belongs in the user's `gui/<uid>` domain, which only exists while that
-   * user has a desktop session; over SSH with nobody logged in on screen, bootstrap fails with "Input/output error",
-   * so the `user/<uid>` domain is tried next (it runs without a desktop but ends with the SSH login session unless
-   * the user is logged in). Says which domain took it.
+   * Stop the loaded service before it is replaced, and on macOS wait until launchd has let go of it: `launchctl
+   * bootout` returns while the old process is still exiting, and a bootstrap of the same label fails with "5:
+   * Input/output error" until it is gone. The wait ends at the first look that no longer finds the service; after
+   * SERVICE_STOP_WAIT_MS it says so and goes on, and loadService reports what launchd then answers.
    */
-  function loadService(load: string[][], opts: { tolerateLoaded?: boolean } = {}): void {
-    for (const w of load) {
-      const r = deps.sh(w);
+  function unloadService(p: ServicePlan): void {
+    deps.sh(p.unload[0]!);
+    if (deps.platform !== "darwin") return;
+    const pause = deps.pause ?? defaultPause;
+    for (let waited = 0; launchdState(deps.sh(p.status)) === "loaded"; waited += SERVICE_STOP_POLL_MS) {
+      if (waited === 0) log("waiting for the previous service to stop…");
+      if (waited >= SERVICE_STOP_WAIT_MS) return log(`the previous service has not stopped after ${SERVICE_STOP_WAIT_MS / 1000}s; loading the new one anyway`);
+      pause(SERVICE_STOP_POLL_MS);
+    }
+  }
+
+  /**
+   * Load the service. On macOS a LaunchAgent belongs in the user's `gui/<uid>` domain, which only exists while that
+   * user has a desktop session. When the bootstrap fails, `launchctl print` says which case this is:
+   *
+   * - the gui domain exists: the user is logged in, and the usual cause is a service of the same label that launchd
+   *   has not dropped yet, so the same bootstrap is tried again a few times. It is never loaded into another domain
+   *   and nobody is told to log in.
+   * - there is no gui domain (SSH onto a Mac nobody is logged in to on screen): the `user/<uid>` domain is tried
+   *   instead; it runs without a desktop but ends with the SSH login session. Says which domain took it.
+   */
+  function loadService(p: ServicePlan, opts: { tolerateLoaded?: boolean } = {}): void {
+    const first = (out: string): string => out.split("\n")[0] ?? "";
+    for (const w of p.load) {
+      let r = deps.sh(w);
       if (r.ok) {
         log(`ran ${w.join(" ")}`);
         continue;
       }
       if (opts.tolerateLoaded && /already|in progress|service already loaded/i.test(r.out)) continue;
       const guiIdx = w.findIndex((a) => /^gui\/\d+$/.test(a));
-      if (deps.platform === "darwin" && guiIdx >= 0) {
-        const alt = [...w];
-        alt[guiIdx] = w[guiIdx]!.replace(/^gui\//, "user/");
-        const r2 = deps.sh(alt);
-        if (r2.ok) {
-          log(`ran ${alt.join(" ")}`);
-          console.log(`note        loaded into the user domain: no desktop session for this user (SSH?). It runs while this login lasts; log in on the Mac's screen (or enable automatic login) and re-run relay work --install --yes for the gui domain, which survives logouts.`);
+      if (deps.platform !== "darwin" || guiIdx < 0) throw new Error(`${w.join(" ")} failed: ${first(r.out)}`);
+      const status = deps.sh(p.status);
+      let state = launchdState(status);
+      if (state === "loaded" || state === "absent") {
+        // launchctl answers the same "5: Input/output error" for a service that is already loaded
+        if (state === "loaded" && opts.tolerateLoaded) continue;
+        const pause = deps.pause ?? defaultPause;
+        for (let n = 0; n < SERVICE_LOAD_RETRIES && !r.ok; n++) {
+          pause(SERVICE_LOAD_RETRY_MS);
+          r = deps.sh(w);
+        }
+        if (r.ok) {
+          log(`ran ${w.join(" ")}`);
           continue;
         }
-        throw new Error(`${w.join(" ")} failed: ${r.out.split("\n")[0] ?? ""} (and user domain: ${r2.out.split("\n")[0] ?? ""}); log in on the Mac's screen as this user once, then re-run`);
+        state = launchdState(deps.sh(p.status));
+        const why = state === "loaded" ? "the previous service has not finished stopping (its worker may be ending a job)" : "launchd refuses the file, or has not let go of the previous service yet";
+        throw new Error(`${w.join(" ")} failed ${SERVICE_LOAD_RETRIES + 1} times: ${first(r.out)}. This user has a desktop session, so no login is missing; ${why}. Run this again in a few seconds; ${p.status.join(" ")} shows what launchd holds`);
       }
-      throw new Error(`${w.join(" ")} failed: ${r.out.split("\n")[0] ?? ""}`);
+      const alt = [...w];
+      alt[guiIdx] = w[guiIdx]!.replace(/^gui\//, "user/");
+      const r2 = deps.sh(alt);
+      if (r2.ok) {
+        log(`ran ${alt.join(" ")}`);
+        console.log(`note        loaded into the user domain: no desktop session for this user (SSH?). It runs while this login lasts; log in on the Mac's screen (or enable automatic login) and re-run relay work --install --yes for the gui domain, which survives logouts.`);
+        continue;
+      }
+      const both = `${w.join(" ")} failed: ${first(r.out)} (and user domain: ${first(r2.out)})`;
+      if (state === "no-session") throw new Error(`${both}; this user has no desktop session: log in on the Mac's screen as this user once, then re-run`);
+      throw new Error(`${both}; launchctl did not say whether this user has a desktop session (${first(status.out)}). If nobody is logged in on the Mac's screen, log in as this user once, then re-run`);
     }
   }
 
@@ -1001,7 +1046,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       log(`created volume ${CONTAINER_VOLUME}`);
     } else log(`volume ${CONTAINER_VOLUME} exists; kept`);
     // 4. the container, replacing an older one (the service is unloaded first so it does not fight the recreate)
-    if (serviceInstalled) deps.sh(service.unload[0]!);
+    if (serviceInstalled) unloadService(service);
     if (stateNow.exists) {
       deps.sh(c.stop, { timeoutMs: 60_000 });
       const r = deps.sh(c.remove, { timeoutMs: 60_000 });
@@ -1033,7 +1078,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     mkdirSync(dirname(service.logPath), { recursive: true });
     writeFileSync(service.path, service.content);
     log(`wrote ${service.path}`);
-    loadService(service.load);
+    loadService(service);
     console.log(`\n${CONTAINER_NAME} is running ${image} as worker ${workerName}.`);
     printLogins("  ", after.doctor, "Log in inside:\n");
     console.log(`\nThe logins land in the ${CONTAINER_VOLUME} volume, never on this Mac's home. Check with: relay work container status; the worker's log: relay work container logs -f`);
