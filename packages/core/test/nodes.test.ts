@@ -141,13 +141,12 @@ describe("runNodes against a stand-in shim", () => {
   it("passes the workflow, inputs and outputs through, keeps only outputs whose files exist, and maps the usage", async () => {
     const script = fakeShim(
       "ok",
-      `console.log("engine noise");\nwriteFileSync(join(out, "End_Flow-video.mp4"), "mp4"); writeFileSync(join(out, "End_Flow-greeting.txt"), inputs["Start Flow"].topic);\nconsole.log(JSON.stringify({ ok: true, outputs: [{ node: "End Flow", parameter: "video", path: join(out, "End_Flow-video.mp4"), mime: "video/mp4", bytes: 3, seconds: 5 }, { node: "End Flow", parameter: "greeting", path: join(out, "End_Flow-greeting.txt"), mime: "text/plain", bytes: 5 }, { node: "End Flow", parameter: "gone", path: join(out, "missing.png"), mime: "image/png", bytes: 1 }], nodes_run: [{ node: "V", type: "Seedance20VideoGeneration" }], engine_version: "0.62.2", seconds: 0.2, libraries: ["Griptape Nodes Library"], workflow_name: "wf", outputs_arg: outputs }));`,
+      `console.log("engine noise");\nwriteFileSync(join(out, "End_Flow-video.mp4"), "mp4"); writeFileSync(join(out, "End_Flow-greeting.txt"), inputs["Start Flow"].topic);\nconsole.log(JSON.stringify({ ok: true, outputs: [{ node: "End Flow", parameter: "video", path: join(out, "End_Flow-video.mp4"), mime: "video/mp4", bytes: 3, seconds: 5 }, { node: "End Flow", parameter: "greeting", path: join(out, "End_Flow-greeting.txt"), mime: "text/plain", bytes: 5 }, { node: "End Flow", parameter: "gone", path: join(out, "missing.png"), mime: "image/png", bytes: 1 }], nodes_run: [{ node: "V", type: "Seedance20VideoGeneration" }], engine_version: "0.62.2", seconds: 0.2, libraries: ["Griptape Nodes Library"], outputs_arg: outputs }));`,
     );
     const outDir = join(tmp, "out-ok");
     const r = await runNodes({ workflow: FIXTURE, inputs: { "Start Flow": { topic: "hello" } }, outputs: ["End Flow"], outDir, python: [process.execPath], script, timeoutMs: 30_000 });
     expect(r.ok).toBe(true);
     expect(r.engineVersion).toBe("0.62.2");
-    expect(r.workflowName).toBe("wf");
     expect(r.libraries).toEqual(["Griptape Nodes Library"]);
     expect(r.outputs.map((o) => o.parameter)).toEqual(["video", "greeting"]);
     expect(readFileSync(join(outDir, "End_Flow-greeting.txt"), "utf8")).toBe("hello");
@@ -254,7 +253,6 @@ describe.skipIf(!engineHere)(`the shim under the real engine${skipReason ? ` (sk
     expect(r).toBeDefined();
     expect(r.ok, r.error).toBe(true);
     expect(r.engine_version).toMatch(/^\d+\.\d+/);
-    expect(r.workflow_name).toBe("relay-echo");
     expect(r.nodes_run.map((n) => n.type).sort()).toEqual(["EndFlow", "StartFlow"]);
     expect(r.outputs).toHaveLength(1);
     expect(r.outputs[0]).toMatchObject({ node: "End Flow", parameter: "greeting", mime: "text/plain", bytes: 11 });
