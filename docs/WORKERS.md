@@ -678,7 +678,8 @@ relay doctor                     # on the Mac: a `container` line (CLI, services
 **Updating.** The image is built once, from the checkout or package at that moment, so when relay moves on (`git
 pull`, a package upgrade) the container keeps the old relay until it is rebuilt. `relay work container update` is the
 command for that: it prints the plan and `--yes` does it. It builds `relay-worker:<version>` from this relay first
-(the running container is untouched until the build succeeds), unloads the service, stops and deletes the container
+(the running container is untouched until the build succeeds; every build pulls the base image and uses no cached
+layer, so the tools the image installs, Node, gh, fx, Claude Code and the Vercel CLI, are the current ones), unloads the service, stops and deletes the container
 (never the volume), recreates it with exactly the flags `--install` would use today (new defaults such as published
 ports apply), carrying over what the old container was created with (the baked `relay work` arguments, without
 options `relay work` does not take; the passthrough environment, the worker name; `--memory` and `--cpus`, which

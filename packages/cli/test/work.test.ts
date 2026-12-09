@@ -206,7 +206,7 @@ describe("relay work --isolation container --install (plan only)", () => {
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "--isolation", "container", "--install", "--site", "https://relay.example.com", "--lanes", "claude", "--jobs", "2"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(printed).toContain("container build --tag relay-worker:0.1.0-test");
+    expect(printed).toContain("container build --pull --no-cache --tag relay-worker:0.1.0-test");
     expect(printed).toContain(`container volume create ${CONTAINER_VOLUME}`);
     expect(printed).toMatch(new RegExp(`container create --name ${CONTAINER_NAME} --volume ${CONTAINER_VOLUME}:/home/relay --publish 127.0.0.1:3000:3000 --publish 127.0.0.1:1455:1455 --masked-path NONE --read-only-path NONE`));
     expect(printed).toContain("--env RELAY_ISOLATION=container");
@@ -240,7 +240,7 @@ describe("relay work --isolation container --install (plan only)", () => {
     expect(printed).toContain("site        joined as oauth:relay-cli@mac-container (kept: /home/relay/.harness/credentials.json is in the volume)");
     expect(printed).not.toContain("relay setup --site");
     // the image is built (interactive run, last after the checkout's own build and pack) before the old container is touched
-    expect(f.run.at(-1)).toEqual(["/usr/local/bin/container", "build", "--tag", "relay-worker:0.1.0-test", join(home, "container")]);
+    expect(f.run.at(-1)).toEqual(["/usr/local/bin/container", "build", "--pull", "--no-cache", "--tag", "relay-worker:0.1.0-test", join(home, "container")]);
     expect(f.run.some((w) => w.includes("setup"))).toBe(false);
     // the probes while planning, then stop, delete, create, start, the probes again, stop (the service attaches)
     const probe = [`exec --user relay ${CONTAINER_NAME} test -f /home/relay/.harness/credentials.json`, `exec --user relay ${CONTAINER_NAME} relay doctor`];
@@ -283,7 +283,7 @@ describe("relay work container update", () => {
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(printed).toContain("would run   /usr/local/bin/container build --tag relay-worker:0.1.0-test");
+    expect(printed).toContain("would run   /usr/local/bin/container build --pull --no-cache --tag relay-worker:0.1.0-test");
     expect(printed).toContain("relay-work runs relay-worker:0.1.0; the old image stays until the new one is built");
     expect(printed).toContain(`would run   /usr/local/bin/container stop ${CONTAINER_NAME}; /usr/local/bin/container delete ${CONTAINER_NAME}  (recreated from the new image with today's flags; the volume keeps the logins)`);
     // today's create flags (the published ports, the forwarded ports) with yesterday's choices

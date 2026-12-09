@@ -10,8 +10,7 @@ venv behind `griptape-nodes`, or `uv tool run --from griptape-nodes python`), ne
 goes to stderr; stdout carries exactly one JSON document, the last line:
 
     { "ok": bool, "outputs": [ { "node", "parameter", "path", "mime", "bytes", "seconds"?, "provider_job_id"? } ],
-      "nodes_run": [ { "node", "type", "library" } ], "engine_version": str, "seconds": float, "error"?: str,
-      "workflow_name"?: str }
+      "nodes_run": [ { "node", "type", "library" } ], "engine_version": str, "seconds": float, "error"?: str }
 
 An end node's parameter value becomes a file when it is an artifact: a URL artifact (Image/Video/AudioUrlArtifact)
 is downloaded, a blob artifact (Image/AudioArtifact, BlobArtifact) is written, a list is walked, a text or JSON
@@ -296,13 +295,12 @@ async def ensure_libraries(workflow: Path) -> list[str]:
     return registered()
 
 
-async def run_engine(workflow: Path, inputs: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str | None, list[str]]:
-    """Load and run the workflow under the engine; returns (output, nodes, workflow_name, libraries)."""
+async def run_engine(workflow: Path, inputs: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    """Load and run the workflow under the engine; returns (output, nodes, libraries)."""
     from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import LocalWorkflowExecutor
     from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
     nodes: list[dict[str, Any]] = []
-    workflow_name: str | None = None
     async with LocalWorkflowExecutor() as executor:
         libraries = await ensure_libraries(workflow)
         await executor.arun(flow_input=inputs, workflow_path=str(workflow))
@@ -312,9 +310,7 @@ async def run_engine(workflow: Path, inputs: dict[str, Any]) -> tuple[dict[str, 
             for name, node in flow.nodes.items():
                 meta = getattr(node, "metadata", None) or {}
                 nodes.append({"node": name, "type": type(node).__name__, "library": meta.get("library") if isinstance(meta, dict) else None})
-        with contextlib.suppress(Exception):
-            workflow_name = GriptapeNodes.ContextManager().get_current_workflow_name()
-    return output, nodes, workflow_name, libraries
+    return output, nodes, libraries
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -342,11 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         wanted = [s.strip() for s in args.outputs.split(",") if s.strip()] or None
         out_dir = Path(args.out).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
-        output, nodes, workflow_name, libraries = asyncio.run(run_engine(workflow, inputs))
+        output, nodes, libraries = asyncio.run(run_engine(workflow, inputs))
         result["nodes_run"] = nodes
         result["libraries"] = libraries
-        if workflow_name:
-            result["workflow_name"] = workflow_name
         if wanted:
             missing = [n for n in wanted if n not in output]
             if missing:
