@@ -23,8 +23,8 @@ import {
   imageStatus,
   lanesFromDoctorOutput,
   loginStatesFromDoctorOutput,
-  tokenNameFromDoctorOutput,
  currentWorkArgs } from "../src/work/container.ts";
+import { parseSiteTokenCheck, siteCheckExitCode } from "../src/client/check.ts";
 
 describe("service files", () => {
   const base = { node: "/opt/node/bin/node", cliArgv: ["/usr/lib/relay/dist/relay.js"], home: "/Users/relay/.harness", userHome: "/Users/relay", path: "/opt/node/bin:/usr/bin:/bin", uid: 502 } as const;
@@ -116,7 +116,7 @@ describe("service files", () => {
 });
 
 describe("container plan (relay work --isolation container)", () => {
-  const spec = { bin: "/usr/local/bin/container", image: "relay-worker:0.1.0", context: "/Users/kyle/.harness/container", site: "https://relay.example.com", workerName: "mac-container", host: "mac.local" };
+  const spec = { bin: "/usr/local/bin/container", image: "relay-worker:0.1.0", context: "/Users/kyle/.harness/container", workerName: "mac-container", host: "mac.local" };
   it("names the worker after the host", () => {
     expect(containerWorkerName("Studio.local")).toBe("studio-container");
     expect(containerWorkerName("mac")).toBe("mac-container");
@@ -143,9 +143,9 @@ describe("container plan (relay work --isolation container)", () => {
     expect(p.build).toContain("--build-arg");
     expect(p.build).toContain("RELAY_SPEC=@kyleroche/relay@0.1.0");
   });
-  it("runs setup, the shell and doctor inside as the relay user; the service attaches", () => {
+  it("runs the join, the shell and doctor inside as the relay user; the service attaches", () => {
     const p = containerPlan({ ...spec, invite: "abc" });
-    expect(p.setup).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "-it", "relay-work", "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container", "--invite", "abc"]);
+    expect(p.join("https://relay.example.com")).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "-it", "relay-work", "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container", "--invite", "abc"]);
     expect(p.shell).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "-it", "relay-work", "bash"]);
     expect(p.doctor).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "relay-work", "relay", "doctor"]);
     expect(p.attach).toEqual(["/usr/local/bin/container", "start", "--attach", "relay-work"]);
@@ -167,10 +167,32 @@ describe("container plan (relay work --isolation container)", () => {
     expect(lanesFromDoctorOutput("warn  lanes         none: gh is not logged in (run: gh auth login); no lane can push without it")).toEqual([]);
     expect(lanesFromDoctorOutput("ok    node          v24.1.0")).toBeUndefined();
   });
-  it("probes the site token in the volume and tells relay-entry which login ports to forward", () => {
+  it("asks the site about the token in the volume instead of looking for the file, and tells relay-entry which login ports to forward", () => {
     const p = containerPlan(spec);
-    expect(p.credentials).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "relay-work", "test", "-f", "/home/relay/.harness/credentials.json"]);
+    expect(p.siteCheck).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "relay-work", "relay", "whoami", "--json"]);
+    // no plan word tests for credentials.json: a revoked grant leaves the file where it was
+    expect(JSON.stringify(p)).not.toContain("credentials.json");
+    expect(p.join("https://relay.example.com")).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "-it", "relay-work", "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container"]);
     expect(p.create.join(" ")).toContain("--env RELAY_LOGIN_PORTS=3000 1455");
+  });
+  it("reads the site's verdict from `relay whoami --json` output: the last JSON line with a known state, whatever else was printed", () => {
+    const refused = { state: "refused", site: "https://relay.example.com", name: "oauth:relay-cli@mac-container", detail: "the refresh was refused (invalid_grant: The refresh token was revoked.)" };
+    // a failed exec is read stderr first, then stdout
+    expect(parseSiteTokenCheck(`[relay] something on stderr\n${JSON.stringify(refused)}`)).toEqual(refused);
+    expect(parseSiteTokenCheck(`{"state":"accepted","site":"https://relay.example.com","name":"oauth:x","detail":"feed:read"}\n`)).toEqual({ state: "accepted", site: "https://relay.example.com", name: "oauth:x", detail: "feed:read" });
+    expect(parseSiteTokenCheck(`{"state":"none","detail":"no site: relay on this machine uses its own database"}`)).toEqual({ state: "none", detail: "no site: relay on this machine uses its own database" });
+    // no verdict: a relay inside from before the command, an exec that failed, a state nobody defined
+    expect(parseSiteTokenCheck("error: unknown command 'whoami'")).toBeUndefined();
+    expect(parseSiteTokenCheck("")).toBeUndefined();
+    expect(parseSiteTokenCheck(`{"state":"maybe","detail":"x"}`)).toBeUndefined();
+    expect(parseSiteTokenCheck("{ not json")).toBeUndefined();
+  });
+  it("gives each verdict its own exit code: refused is not unreachable, and no site at all is not a failure", () => {
+    expect(siteCheckExitCode({ state: "accepted", site: "https://s", detail: "" })).toBe(0);
+    expect(siteCheckExitCode({ state: "none", detail: "" })).toBe(0);
+    expect(siteCheckExitCode({ state: "none", site: "https://s", detail: "" })).toBe(2);
+    expect(siteCheckExitCode({ state: "refused", site: "https://s", detail: "" })).toBe(3);
+    expect(siteCheckExitCode({ state: "unreachable", site: "https://s", detail: "" })).toBe(4);
   });
   it("spells the login commands: fx with its browser off and stdin open, claude and gh on a TTY, the redirect replay with curl inside", () => {
     const p = containerPlan(spec);
@@ -204,12 +226,6 @@ describe("container plan (relay work --isolation container)", () => {
     expect(loginStatesFromDoctorOutput(DOCTOR_INSIDE.replace("ok    login:fx      connected: codex", "warn  login:fx      connected: codex; token expired and not refreshable, run: fx login"))).toEqual({ claude: true, gh: false, vercel: false, codex: false, grok: false });
     expect(loginStatesFromDoctorOutput(DOCTOR_INSIDE.replace("warn  cli:grok      not on PATH", "ok    cli:grok      /usr/local/bin/grok")).grok).toBe(true);
     expect(loginStatesFromDoctorOutput("")).toEqual({ claude: false, gh: false, vercel: false, codex: false, grok: false });
-  });
-  it("reads the token's name from doctor's auth line", () => {
-    expect(tokenNameFromDoctorOutput(DOCTOR_INSIDE)).toBe("oauth:relay-cli@mac-container");
-    expect(tokenNameFromDoctorOutput("ok    auth          pasted with --token as ci, no expiry")).toBe("ci");
-    expect(tokenNameFromDoctorOutput("ok    auth          pasted with --token, no expiry")).toBeUndefined();
-    expect(tokenNameFromDoctorOutput("")).toBeUndefined();
   });
   it("marks the login steps the volume already holds as kept; without doctor output every step is an instruction", () => {
     const unknown = containerLoginSteps();

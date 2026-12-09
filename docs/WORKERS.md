@@ -584,7 +584,11 @@ prints before it does anything:
 3. **Joins the site from inside, when there is one**: `container exec --user relay -it relay-work relay setup --site
    <site>`. The device flow prints its code to your terminal; approve it at `<site>/activate` (`--invite <code>`
    skips the approval). The token lands in the volume, never on the Mac. `--site` defaults to the site this Mac is
-   in. The site gives the worker inside its memory, not its queue: the container cannot see the Mac's local
+   in. Whether the container is joined is the site's answer, not the token file's: relay runs `relay whoami --json`
+   inside, which asks the site about the token in the volume (renewing it first when it is due) and prints one JSON
+   line with a state. `accepted` skips the join. `refused` (the grant was revoked, or the token expired past its
+   refresh; `credentials.json` is in the volume all the same) and `none` run it. `unreachable` (the site gave no
+   answer) keeps the token and asks nobody for a new approval. The site gives the worker inside its memory, not its queue: the container cannot see the Mac's local
    database, so without a site the worker runs on the repository's rules and the thread alone. The queue is the
    board, which the worker inside reaches with the Vercel login made in step 5. The Mac's `~/.harness/config.json`
    is not mounted either: `RELAY_BOARD_TEAM`, `RELAY_BOARD_NAME` and `RELAY_BOARD_FROM` set in the environment at
@@ -611,8 +615,14 @@ prints before it does anything:
 
    ```text
    relay work container login all             # claude, gh, vercel (the board), then the optional codex and grok; the ones already in the volume are skipped
-   relay work container status                # relay doctor inside, and the lanes the container worker serves
+   relay work container status                # relay doctor inside, the lanes the container worker serves, and whether the site accepts its token
    ```
+
+   `login all` starts with the site: when the site refuses the token in the volume (or there is none and this Mac
+   is in a site), it runs `relay setup --site` inside, the device flow in your terminal; a token the site accepts is
+   left alone, a site that gives no answer is not asked for a new approval, and a machine with no site is passed
+   over. `relay work container login site` does that step alone. The vendor logins are skipped by what `relay
+   doctor` inside reports, which asks each vendor CLI for its login state and the board for an answer.
 
    `login` runs each vendor CLI inside the container, from the Mac, and the logins land in the volume. Claude Code,
    gh and the Vercel CLI run in your terminal (`container exec -it`): `claude`, where you type `/login`, open the URL
@@ -678,8 +688,9 @@ the allowlist; without them bubblewrap fails with "Can't mount proc".
 Day to day:
 
 ```text
-relay work container status      # relay-work running?, the image it runs (and whether this relay would build another), relay doctor inside, the lanes it would serve
-relay work container login all   # the logins inside, driven from the Mac (claude, gh, vercel, codex, grok; or one of them; --force to redo one)
+relay work container status      # relay-work running?, the image it runs (and whether this relay would build another), relay doctor inside, the lanes it would serve, and a site line: joined, or NOT joined when the site refuses the token in the volume
+relay work container login all   # the logins inside, driven from the Mac (the site when its token is refused, claude, gh, vercel, codex, grok; or one of them; --force to redo a vendor login)
+relay work container login site  # join the hosted relay again from inside (the device flow in this terminal) when the site refuses the token in the volume
 relay work container shell       # exec into it as the relay user (logins by hand, a look at a clone kept with --keep)
 relay work container logs -f     # the worker's output (container logs)
 relay work container stop        # stop it and unload the service that would restart it
@@ -698,18 +709,25 @@ layer, so the tools the image installs, Node, gh, fx, Claude Code and the Vercel
 (never the volume), recreates it with exactly the flags `--install` would use today (new defaults such as published
 ports apply), carrying over what the old container was created with (the baked `relay work` arguments, without
 options `relay work` does not take; the passthrough environment, the worker name; `--memory` and `--cpus`, which
-can be overridden), starts it, and checks the volume: `/home/relay/.harness/credentials.json` there means the site
-is already joined, so `relay setup --site` is skipped and the plan says `site: joined as <name> (kept)`; otherwise,
-when a site is known, the device flow runs as at install (`--site`, `--invite`). It then reads `relay doctor` inside
+can be overridden), starts it, and asks the site about the token in the volume (`relay whoami --json` inside, as at
+install). When the site accepts it, `relay setup --site` is skipped and the plan says `site: joined as <name> (kept:
+<site> accepts the token in the volume)`. When the site refuses it, the plan says `NOT joined: the token is in the
+volume but <site> refuses it` and the device flow runs again, as it does when the volume holds no token and a site is
+known (`--site`, `--invite`; with neither, the site the refused token was for). A token file alone decides nothing: a
+revoked grant leaves it in the volume, and a worker that kept it would run without relay's memory while reporting
+itself joined. When the site gives no answer the token is kept and no approval is asked for. If the join does not end
+with a token the site accepts, the last lines say `relay-work is NOT joined to <site>` with the command that joins it,
+`relay work container login site`. It then reads `relay doctor` inside
 and prints `relay work container login all` with the by-hand list under it, `kept` marking the logins the volume
 holds, so only what is missing is an instruction; when everything is there it prints one line. Then the service is
 reloaded. `relay work --isolation container --install --yes` over an existing container converges to the same thing
-(no second device flow, no login list for logins already made); `update` differs in taking its settings from the
+(no second device flow while the site accepts the token, no login list for logins already made); `update` differs in taking its settings from the
 container instead of flags. `relay work container status` shows the image the container runs and says `rebuild with
 relay work container update` when this relay would build a different tag; the tag follows the package version, so
 after a `git pull` that did not bump it, run `update` anyway. While the container is stopped the volume cannot be
 probed, so the plan prints the setup step as conditional and the full login list; the decision is made after the
-start.
+start. The same holds while the container still runs a relay from before `relay whoami`: it gives no verdict, the
+plan leaves the join conditional, and the new image answers after the recreate.
 
 The host and the container worker use the same service label, so one Mac runs one or the other, not both.
 Credentials never leave the machine: the logins exist only in the volume, created on this Mac, and `relay work

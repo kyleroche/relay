@@ -278,8 +278,12 @@ steps run` and `relay work` use the team's Vercel Board in either mode, with the
 (`docs/WORKERS.md`). `relay link` still hashes and digests files on the machine, with its own Claude login, and
 uploads the project, digests, summary and the `step.usage` rows the calls produced (`PUT /api/v1/projects/<slug>`,
 `/digests`, `/summary`; scope `projects:write`). `relay doctor` reports `mode`, `auth` (how the machine got its token,
-its name and expiry), `site`, `whoami` and `mcp`. Without a site nothing changes: the CLI opens PGlite or
-`DATABASE_URL`.
+its name and expiry), `site`, `whoami` and `mcp`. `relay whoami` asks only the one question, whether the site accepts
+this machine's token and as whom, and answers it as an exit code (0 accepted, or no site at all; 2 a site without a
+token; 3 the site refuses the token; 4 the site gave no answer) and, with `--json`, one line of JSON (`state`, `site`,
+`name`, `detail`), for a script or another relay command to read instead of doctor's report; a token that is due is
+renewed first, so `refused` means only a new approval joins the machine again (`relay setup --site <url>`). Without a
+site nothing changes: the CLI opens PGlite or `DATABASE_URL`.
 
 The MCP server `relay setup` installed into the CLIs (`relay-mcp`, stdio) follows the same decision, so there is
 nothing to repoint: with a site configured it opens no database and forwards every message (`initialize`,

@@ -9,7 +9,7 @@ import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Command } from "commander";
-import { CONTAINER_NAME, CONTAINER_VOLUME } from "@relay/core";
+import { CONTAINER_NAME, CONTAINER_VOLUME, type SiteTokenCheck } from "@relay/core";
 import { bakedArgs, containerStatusLines, isolationOf, registerWork, type WorkDeps } from "../src/commands/work.ts";
 
 let home: string;
@@ -68,19 +68,30 @@ const DOCTOR_ALL = DOCTOR_PARTIAL.replace("ok    login:fx      connected: codex"
   .replace("fail  login:gh      not logged in; run: gh auth login", "ok    login:gh      logged in")
   .replace("warn  lanes         none: gh is not logged in (run: gh auth login); no lane can push without it", "ok    lanes         claude, codex, grok (relay work would serve these)");
 
+/** `relay whoami --json` inside: what the site says about the token in the volume. */
+const SITE = "https://relay.example.com";
+const ACCEPTED: SiteTokenCheck = { state: "accepted", site: SITE, name: "oauth:relay-cli@mac-container", detail: "feed:read, memory:read; expires 2026-11-16T22:10:02.000Z" };
+/** The grant was revoked: credentials.json is still in the volume, and the site turns its refresh down. */
+const REFUSED: SiteTokenCheck = { state: "refused", site: SITE, name: "oauth:relay-cli@mac-container", detail: "the refresh was refused (invalid_grant: The refresh token was revoked.)" };
+const UNREACHABLE: SiteTokenCheck = { state: "unreachable", site: SITE, name: "oauth:relay-cli@mac-container", detail: "fetch failed" };
+const NO_SITE: SiteTokenCheck = { state: "none", detail: "no site: relay on this machine uses its own database" };
+
 /** The stand-in for `fx login` inside the container: prints an authorize URL for FAKE_PORT, then waits for the code on stdin (fixtures/fake-fx-login.mjs). */
 const FAKE_FX = resolve(import.meta.dirname, "fixtures", "fake-fx-login.mjs");
 
 /**
  * A `container` CLI that answers the probes (including the ones inside the container) and records everything else.
+ * `site` is what `relay whoami --json` inside answers: one check, or one per ask in order (the last repeats), or
+ * "silent" for a relay inside from before the command; by default the volume holds no site token.
  * `login` adds a fake fx process in place of `container exec … fx login` (its port, code and behaviour from `fx`) and
  * a fake browser: what `open <url>` does, usually a fetch of the redirect to the listener on this machine.
  */
-function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
+function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; site?: SiteTokenCheck | SiteTokenCheck[] | "silent"; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
   const sh: string[][] = [];
   const run: string[][] = [];
   const spawned: string[][] = [];
   const children: ChildProcess[] = [];
+  let asked = 0;
   const deps: WorkDeps = {
     sh(words) {
       sh.push(words);
@@ -92,7 +103,13 @@ function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: 
       if (sub === "system" && sub2 === "status") return opts.servicesDown ? { ok: false, out: "apiserver is not running and not registered with launchd" } : { ok: true, out: "FIELD   VALUE\nstatus  running\nclient.version 1.5.0" };
       if (sub === "list") return { ok: true, out: opts.list ?? "[]" };
       if (sub === "volume" && sub2 === "list") return { ok: true, out: "NAME  TYPE  DRIVER  OPTIONS" };
-      if (sub === "exec" && words.includes("test")) return { ok: !!opts.credentials, out: "" };
+      if (sub === "exec" && words.includes("whoami")) {
+        if (opts.site === "silent") return { ok: false, out: "error: unknown command 'whoami'" };
+        const answers = Array.isArray(opts.site) ? opts.site : [opts.site ?? NO_SITE];
+        const c = answers[Math.min(asked++, answers.length - 1)]!;
+        // the command exits non-zero unless the site accepts the token; its JSON line is the answer either way
+        return { ok: c.state === "accepted" || (c.state === "none" && !c.site), out: JSON.stringify(c) };
+      }
       // doctor exits 1 while a login is missing; the report is its output either way
       if (sub === "exec" && words.includes("doctor")) return { ok: opts.doctor === DOCTOR_ALL, out: opts.doctor ?? "" };
       if (words[0] === "launchctl" && words[1] === "print") return { ok: !!opts.serviceLoaded, out: opts.serviceLoaded ? "" : "not loaded" };
@@ -232,20 +249,20 @@ describe("relay work --isolation container --install (plan only)", () => {
     out.mockRestore();
   });
   it("--install --yes over a running container that already joined: recreates it, skips relay setup, prints the logins still missing", async () => {
-    const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_PARTIAL });
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_PARTIAL });
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "--isolation", "container", "--install", "--yes", "--site", "https://relay.example.com", "--lanes", "claude"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
     const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
     // the plan said so before doing it
-    expect(printed).toContain("site        joined as oauth:relay-cli@mac-container (kept: /home/relay/.harness/credentials.json is in the volume)");
+    expect(printed).toContain("site        joined as oauth:relay-cli@mac-container (kept: https://relay.example.com accepts the token in the volume)");
     expect(printed).not.toContain("relay setup --site");
     // the image is built (interactive run, last after the checkout's own build and pack) before the old container is touched
     expect(f.run.at(-1)).toEqual(["/usr/local/bin/container", "build", "--pull", "--no-cache", "--tag", "relay-worker:0.1.0-test", join(home, "container")]);
     expect(f.run.some((w) => w.includes("setup"))).toBe(false);
     // the probes while planning, then stop, delete, create, start, the probes again, stop (the service attaches)
-    const probe = [`exec --user relay ${CONTAINER_NAME} test -f /home/relay/.harness/credentials.json`, `exec --user relay ${CONTAINER_NAME} relay doctor`];
+    const probe = [`exec --user relay ${CONTAINER_NAME} relay whoami --json`, `exec --user relay ${CONTAINER_NAME} relay doctor`];
     const steps = f.sh.filter((w) => w[0] === "/usr/local/bin/container" && !/^(system|list|volume)$/.test(w[1]!)).map((w) => w.slice(1).join(" "));
     expect(steps).toEqual([
       ...probe,
@@ -256,7 +273,8 @@ describe("relay work --isolation container --install (plan only)", () => {
       ...probe,
       `stop ${CONTAINER_NAME}`,
     ]);
-    expect(logged).toContain("site: joined as oauth:relay-cli@mac-container (kept)");
+    expect(logged).toContain("site: joined as oauth:relay-cli@mac-container (kept: https://relay.example.com accepts the token in the volume)");
+    expect(printed).not.toContain("NOT joined");
     expect(logged).toContain("removed the previous relay-work (relay-worker:0.1.0)");
     // the service file went under RELAY_USER_HOME, and the login list marks what the volume holds
     expect(existsSync(join(userHome, "Library", "LaunchAgents", "house.kyro.relay.work.plist"))).toBe(true);
@@ -281,7 +299,7 @@ describe("relay work --isolation container --install (plan only)", () => {
 
 describe("relay work container update", () => {
   it("plans the rebuild with the container's own settings carried over, keeps the joined site, marks the logins the volume holds, and runs nothing without --yes", async () => {
-    const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_PARTIAL });
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_PARTIAL });
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
@@ -290,8 +308,8 @@ describe("relay work container update", () => {
     expect(printed).toContain(`would run   /usr/local/bin/container stop ${CONTAINER_NAME}; /usr/local/bin/container delete ${CONTAINER_NAME}  (recreated from the new image with today's flags; the volume keeps the logins)`);
     // today's create flags (the published ports, the forwarded ports) with yesterday's choices
     expect(printed).toMatch(/would run   \/usr\/local\/bin\/container create --name relay-work --volume relay-work-home:\/home\/relay --publish 127\.0\.0\.1:3000:3000 --publish 127\.0\.0\.1:1455:1455 --masked-path NONE --read-only-path NONE --memory 4G --cpus 6 .*--env RELAY_WORKER_NAME=mac-container --env RELAY_WORKER_HOST=mac --env RELAY_LOGIN_PORTS=3000 1455 --env RELAY_LANE_ALLOWED_DOMAINS=pkg.example relay-worker:0\.1\.0-test relay work --lanes claude --jobs 2  \(carried over: --lanes claude --jobs 2, RELAY_LANE_ALLOWED_DOMAINS, --memory 4G, --cpus 6\)/);
-    expect(printed).toContain(`would run   /usr/local/bin/container exec --user relay ${CONTAINER_NAME} test -f /home/relay/.harness/credentials.json  (a site token in the volume means no device flow)`);
-    expect(printed).toContain("site        joined as oauth:relay-cli@mac-container (kept: /home/relay/.harness/credentials.json is in the volume)");
+    expect(printed).toContain(`would run   /usr/local/bin/container exec --user relay ${CONTAINER_NAME} relay whoami --json  (asks the site whether it accepts the token in the volume; only then is there no device flow)`);
+    expect(printed).toContain("site        joined as oauth:relay-cli@mac-container (kept: https://relay.example.com accepts the token in the volume)");
     expect(printed).not.toContain("relay setup --site");
     expect(printed).toContain("then        log in inside:");
     expect(printed).toMatch(/^ +relay work container login all\s+one command/m);
@@ -305,7 +323,7 @@ describe("relay work container update", () => {
     expect(f.sh.filter((w) => w[0] === "/usr/local/bin/container").map((w) => w.slice(1, 3).join(" "))).toEqual(["system status", "list --all", "volume list", "exec --user", "exec --user"]);
   });
   it("without a token in the volume it plans relay setup --site inside, and needs a site for that", async () => {
-    const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: false, doctor: DOCTOR_PARTIAL });
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, doctor: DOCTOR_PARTIAL });
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--site", "https://relay.example.com"]);
     let printed = out.mock.calls.map((c) => String(c[0])).join("\n");
@@ -323,13 +341,75 @@ describe("relay work container update", () => {
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--site", "https://relay.example.com"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
     expect(printed).toContain("relay setup --site https://relay.example.com --name relay-cli@");
-    expect(printed).toContain("skipped when /home/relay/.harness/credentials.json is in the volume");
+    expect(printed).toContain("skipped when the site accepts the token in the volume");
     expect(printed).not.toContain("kept (already in the volume)");
     expect(printed).toContain("(the logins already in the volume are kept; relay work container status says which)");
     expect(f.sh.filter((w) => w[1] === "exec")).toEqual([]);
   });
+  it("a token in the volume that the site refuses is not joined: the plan says so and plans the device flow again", async () => {
+    // 2026-12-09: the refresh token was revoked, credentials.json stayed in the volume, and update said "joined (kept)"
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: REFUSED, doctor: DOCTOR_PARTIAL });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "update"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("site        NOT joined: the token is in the volume but https://relay.example.com refuses it (the refresh was refused (invalid_grant: The refresh token was revoked.))");
+    // this Mac is in no site: the join asks the site the volume's own token is for
+    expect(printed).toContain(`would run   /usr/local/bin/container exec --user relay -it ${CONTAINER_NAME} relay setup --site https://relay.example.com --name relay-cli@mac-container  (interactive: the device flow prints its code here, to approve this machine again)`);
+    expect(printed).not.toContain("site        joined as");
+    expect(f.run).toEqual([]);
+  });
+  it("--yes with a refused token runs relay setup --site inside after the recreate and reports the new join", async () => {
+    // refused while planning and after the recreate, accepted once the person approved the new code
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: [REFUSED, REFUSED, ACCEPTED], doctor: DOCTOR_PARTIAL });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--yes"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(f.run.at(-1)).toEqual(["/usr/local/bin/container", "exec", "--user", "relay", "-it", CONTAINER_NAME, "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container"]);
+    expect(logged).toContain("site: the token is in the volume but https://relay.example.com refuses it (the refresh was refused (invalid_grant: The refresh token was revoked.)); this machine has to be approved again");
+    expect(logged).toContain("joining https://relay.example.com from inside the container (approve the code it prints)…");
+    expect(logged).toContain("site: joined as oauth:relay-cli@mac-container");
+    expect(logged).not.toContain("(kept");
+    expect(printed).not.toContain("is NOT joined");
+    // asked while planning, after the recreate, and after the join
+    expect(f.sh.filter((w) => w.includes("whoami")).length).toBe(3);
+  });
+  it("--yes with a refused token whose new approval never came says, under the last lines, that the worker is not joined and how to join", async () => {
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: REFUSED, doctor: DOCTOR_PARTIAL });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--yes"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
+    const notJoined = "relay-work is NOT joined to https://relay.example.com (the refresh was refused (invalid_grant: The refresh token was revoked.)): the worker runs without relay's memory until it is. Join with: relay work container login site";
+    expect(logged).toContain(`site: ${notJoined}`);
+    expect(printed).toContain(`\n${notJoined}`);
+    expect(logged).not.toContain("site: joined as");
+  });
+  it("--yes with a site that gives no answer keeps the token and asks nobody for a new approval", async () => {
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: UNREACHABLE, doctor: DOCTOR_PARTIAL });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--yes", "--site", "https://relay.example.com"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    const logged = err.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("site        https://relay.example.com gives no answer from inside (fetch failed): the token in the volume is kept, and no device flow runs unless the site refuses it after the recreate");
+    expect(logged).toContain("site: https://relay.example.com gave no answer from inside (fetch failed); the token in the volume is kept and no new approval is asked for. Check with: relay work container status");
+    expect(f.run.some((w) => w.includes("setup"))).toBe(false);
+    expect(logged).not.toContain("site: joined as");
+  });
+  it("a relay inside from before `whoami` gives no verdict: the plan leaves the join conditional, and nothing is read from the file", async () => {
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: "silent", doctor: DOCTOR_PARTIAL });
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--site", "https://relay.example.com"]);
+    const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("relay setup --site https://relay.example.com --name relay-cli@mac-container  (interactive: the device flow prints its code here; skipped when the site accepts the token in the volume)");
+    expect(printed).not.toContain("site        joined as");
+    expect(f.sh.some((w) => w.includes("test") || w.some((x) => x.includes("credentials.json")))).toBe(false);
+  });
   it("all logins present: one line instead of the list", async () => {
-    const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_ALL });
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_ALL });
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
@@ -337,7 +417,7 @@ describe("relay work container update", () => {
     expect(printed).not.toContain("then        log in inside");
   });
   it("--memory and --cpus override what the container has; the rest stays", async () => {
-    const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_ALL });
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_ALL });
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--memory", "8G", "--cpus", "2"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
@@ -361,6 +441,22 @@ describe("relay work container status", () => {
     expect(printed).toContain("  fail  login:gh      not logged in; run: gh auth login");
     expect(printed).toContain("lanes:     none yet; log in with: relay work container login all");
     expect(f.sh).toContainEqual(["/usr/local/bin/container", "exec", "--user", "relay", CONTAINER_NAME, "relay", "doctor"]);
+    expect(printed).toContain("site:      none; the worker needs only its Vercel login for the board, and joins a hosted relay with: relay work container login site");
+  });
+  it("says whether the site accepts the token in the volume, and how to join again when it refuses it", async () => {
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const printed = () => out.mock.calls.map((c) => String(c[0])).join("\n");
+    await program(fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_ALL }).deps).parseAsync(["node", "relay", "work", "container", "status"]);
+    expect(printed()).toContain("site:      joined as oauth:relay-cli@mac-container (https://relay.example.com accepts the token in the volume)");
+    out.mockClear();
+    await program(fakeDeps({ list: LIST_RUNNING_OLD, site: REFUSED, doctor: DOCTOR_ALL }).deps).parseAsync(["node", "relay", "work", "container", "status"]);
+    expect(printed()).toContain("site:      NOT joined: https://relay.example.com refuses the token in the volume (the refresh was refused (invalid_grant: The refresh token was revoked.)); the worker runs without relay's memory until it joins again: relay work container login site");
+    out.mockClear();
+    await program(fakeDeps({ list: LIST_RUNNING_OLD, site: UNREACHABLE, doctor: DOCTOR_ALL }).deps).parseAsync(["node", "relay", "work", "container", "status"]);
+    expect(printed()).toContain("site:      https://relay.example.com gave no answer from inside (fetch failed); the token in the volume is kept");
+    out.mockClear();
+    await program(fakeDeps({ list: LIST_RUNNING_OLD, site: "silent", doctor: DOCTOR_ALL }).deps).parseAsync(["node", "relay", "work", "container", "status"]);
+    expect(printed()).toContain("site:      unknown (relay whoami inside gave no answer; relay work container update --yes brings a relay that has it)");
   });
   it("says the image is current when the tags match, and stops at a stopped container", async () => {
     const current = LIST_RUNNING_OLD.replace("relay-worker:0.1.0", "relay-worker:0.1.0-test");
@@ -642,9 +738,65 @@ describe("relay work container login", () => {
     expect(printed()).toContain("The worker inside reaches the board as this login");
   });
 
+  it("site: a token the site refuses is joined again from inside, through the device flow in this terminal", async () => {
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: [REFUSED, ACCEPTED], doctor: DOCTOR_ALL });
+    const printed = capture();
+    await login(f.deps, "site");
+    const text = printed();
+    expect(f.run).toEqual([["/usr/local/bin/container", "exec", "--user", "relay", "-it", CONTAINER_NAME, "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container"]]);
+    expect(text).toMatch(/^site\s+https:\/\/relay\.example\.com refuses the token in the volume \(the refresh was refused \(invalid_grant: The refresh token was revoked\.\)\); joining https:\/\/relay\.example\.com again from inside \(approve the code it prints\)…$/m);
+    expect(text).toMatch(/^site\s+joined as oauth:relay-cli@mac-container$/m);
+    expect(text.trim().split("\n").at(-1)).toBe("site:      joined as oauth:relay-cli@mac-container (https://relay.example.com accepts the token in the volume)");
+    // no vendor login was touched, and doctor ran once for the report
+    expect(f.spawned).toEqual([]);
+    expect(f.sh.filter((w) => w.includes("doctor")).length).toBe(1);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("site: a token the site accepts is left alone; a site that gives no answer is not asked for a new approval; a refusal that stays fails", async () => {
+    const printed = capture();
+    const ok = fakeDeps({ list: LIST_RUNNING_OLD, site: ACCEPTED, doctor: DOCTOR_ALL });
+    await login(ok.deps, "site");
+    expect(printed()).toMatch(/^site\s+joined as oauth:relay-cli@mac-container: https:\/\/relay\.example\.com accepts the token in the volume; skipped$/m);
+    expect(ok.run).toEqual([]);
+    expect(process.exitCode).toBeUndefined();
+    const down = fakeDeps({ list: LIST_RUNNING_OLD, site: UNREACHABLE, doctor: DOCTOR_ALL });
+    await login(down.deps, "site");
+    expect(printed()).toMatch(/^site\s+https:\/\/relay\.example\.com gave no answer from inside \(fetch failed\); the token in the volume is kept, try again when the site answers$/m);
+    expect(down.run).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+    const still = fakeDeps({ list: LIST_RUNNING_OLD, site: REFUSED, doctor: DOCTOR_ALL });
+    await login(still.deps, "site");
+    expect(still.run.length).toBe(1);
+    expect(printed()).toMatch(/^site\s+FAILED: the refresh was refused \(invalid_grant: The refresh token was revoked\.\)$/m);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("all: joins the site again first when it refuses the token in the volume, then the vendor logins; with no site anywhere it says nothing of one", async () => {
+    const f = fakeDeps({ list: LIST_RUNNING_OLD, site: [REFUSED, ACCEPTED], doctor: DOCTOR_ALL });
+    const printed = capture();
+    await login(f.deps);
+    const text = printed();
+    expect(f.run).toEqual([["/usr/local/bin/container", "exec", "--user", "relay", "-it", CONTAINER_NAME, "relay", "setup", "--site", "https://relay.example.com", "--name", "relay-cli@mac-container"]]);
+    expect(text).toMatch(/^site\s+joined as oauth:relay-cli@mac-container$/m);
+    expect(text).toMatch(/^claude\s+already in the volume/m);
+    expect(text.trim().split("\n").at(-1)).toBe("site:      joined as oauth:relay-cli@mac-container (https://relay.example.com accepts the token in the volume)");
+    // a machine with no hosted relay: no join, no site line
+    const g = fakeDeps({ list: LIST_RUNNING_OLD, doctor: DOCTOR_ALL });
+    const before = text.length;
+    await login(g.deps);
+    expect(g.run).toEqual([]);
+    expect(printed().slice(before)).not.toMatch(/^site/m);
+  });
+
+  it("site: with no site on this Mac or in the volume there is nothing to join, and it says what to do", async () => {
+    await expect(login(fakeDeps({ list: LIST_RUNNING_OLD, doctor: DOCTOR_ALL }).deps, "site")).rejects.toThrow(/login site: no site to join\. Put this Mac in site mode first \(relay setup --site <url>\), or name one: relay work container update --site <url>/);
+  });
+
   it("needs a running container and a known provider", async () => {
     await expect(login(fakeDeps().deps, "grok")).rejects.toThrow(/no relay-work container; create it with/);
     await expect(login(fakeDeps({ list: LIST_STOPPED }).deps, "grok")).rejects.toThrow(/relay-work is not running; start it with: relay work container start/);
-    await expect(login(fakeDeps({ list: LIST_RUNNING_OLD }).deps, "npm")).rejects.toThrow(/login: 'npm' is not one of claude, gh, vercel, codex, grok, all/);
+    await expect(login(fakeDeps({ list: LIST_RUNNING_OLD }).deps, "npm")).rejects.toThrow(/login: 'npm' is not one of claude, gh, vercel, codex, grok, site, all/);
   });
 });
