@@ -5,7 +5,7 @@
  */
 import type { Command } from "commander";
 import { execFileSync } from "node:child_process";
-import { readCachedBrief, writeCachedBrief, type BriefIssue } from "@relay/core";
+import { DbVersionError, readCachedBrief, writeCachedBrief, type BriefIssue } from "@relay/core";
 import { hookSafe, log, onPath, openReady, resolveProject } from "./_common.ts";
 
 export const SESSION_START_INTENT = "session start";
@@ -59,7 +59,11 @@ export function registerBrief(program: Command): void {
             return;
           }
         }
-        const h = await openReady();
+        const h = await openReady().catch((e: unknown) => {
+          // a database an older relay wrote: hook errors go to hooks.log, which nobody reads, so this one is said in the session
+          if (hook && e instanceof DbVersionError) process.stdout.write(`relay has no memory for this session: ${e.message}\n`);
+          throw e;
+        });
         try {
           const project = await h.client.getProject(ref.slug);
           if (!project) {

@@ -3,7 +3,7 @@ import { writeFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
-  openHarness, loadConfig, ensureHome, openDb, migrate, currentVersion, seedRegistry, onboardModel, retrieveGuidance, assertOnboarded, NotOnboardedError, repo,
+  openHarness, loadConfig, ensureHome, openDb, DbVersionError, migrate, currentVersion, seedRegistry, onboardModel, retrieveGuidance, assertOnboarded, NotOnboardedError, repo,
   runFx, runClaude, recordLane, defaultHookContext, hookPaths, planSetup, SERVICE_LABEL, SYSTEMD_UNIT,
 } from "@relay/core";
 import type { FxProvider, ClaudeModel, FileConfig } from "@relay/core";
@@ -25,8 +25,9 @@ import { registerHandoff } from "./commands/handoff.ts";
 import { registerWork } from "./commands/work.ts";
 import { registerLane } from "./commands/lane.ts";
 import { registerProjectCommands } from "./commands/project.ts";
+import { registerDb, SITE_MODE_HOLDS } from "./commands/db.ts";
 import { openReady, RELAY_ROOT } from "./commands/_common.ts";
-import { boardCheck, containerCheck, containerReport, inContainer, lanesFromChecks, mcpCheck, metersCheck, pathCheck, probeTools, recordedNodeCheck, sandboxCheck, type Check } from "./commands/probes.ts";
+import { boardCheck, databaseVersionCheck, containerCheck, containerReport, inContainer, lanesFromChecks, mcpCheck, metersCheck, pathCheck, probeTools, recordedNodeCheck, sandboxCheck, type Check } from "./commands/probes.ts";
 import { projectsEventsReport } from "./commands/events-check.ts";
 
 const log = (m: string) => console.error(`[relay] ${m}`);
@@ -45,6 +46,7 @@ registerHandoff(program);
 registerWork(program, version);
 registerLane(program);
 registerProjectCommands(program);
+registerDb(program);
 
 // ---------- memory layer: setup, link, brief, recall, decide, prefer, capture, memory (packages/cli/src/commands) ----------
 for (const register of [registerSetup, registerLink, registerBrief, registerRecall, registerDecide, registerPrefer, registerCapture, registerMemory]) register(program);
@@ -139,7 +141,9 @@ program
         await db.close();
       }
     } catch (e) {
-      checks.push({ status: siteMode ? "warn" : "fail", name: "database", detail: `unreachable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` });
+      // a directory an older relay wrote is not unreachable: it needs the one command that carries it across
+      if (e instanceof DbVersionError) checks.push(databaseVersionCheck(e, siteMode, SITE_MODE_HOLDS));
+      else checks.push({ status: siteMode ? "warn" : "fail", name: "database", detail: `unreachable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` });
     }
     checks.push(await boardCheck(cfg.board));
     // the stdio MCP server the CLIs start follows the same mode; in site mode, prove the site answers it
