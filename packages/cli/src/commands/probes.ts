@@ -5,7 +5,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { delimiter, join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { board, CONTAINER_NAME, CONTAINER_USER, containerStateFrom, findNodesPython, fmtMeterReadings, lanesFromDoctorOutput, METERS_MAX_AGE_MS, missingNodePaths, RETIRED_WORK_OPTIONS, readMeterFiles, sandboxPrerequisites, serviceFileShape, type BoardConfig, type ContainerState, type HarnessConfig, srtCli } from "@relay/core";
+import { board, CONTAINER_NAME, CONTAINER_USER, containerStateFrom, dataDirVersion, DbVersionError, findNodesPython, fmtMeterReadings, lanesFromDoctorOutput, METERS_MAX_AGE_MS, missingNodePaths, PG_MAJOR, RETIRED_WORK_OPTIONS, readMeterFiles, sandboxPrerequisites, serviceFileShape, type BoardConfig, type ContainerState, type HarnessConfig, srtCli, upgradeCommand } from "@relay/core";
 import { listSiteTools, tokenLabel } from "@relay/mcp";
 import { onPath } from "./_common.ts";
 
@@ -377,6 +377,30 @@ export function lanesFromChecks(checks: Check[]): { lanes: string[]; reasons: st
 }
 
 export const detectLanes = async (): Promise<{ lanes: string[]; reasons: string[] }> => lanesFromChecks(await probeTools());
+
+/**
+ * For a worker in local mode, whose memory is the embedded database: the line that says its jobs get no brief from
+ * it, when an older relay wrote the directory. Without it the only trace is one "brief unavailable" per job in work.log.
+ */
+export function workerMemoryNotice(cfg: HarnessConfig): string | undefined {
+  if ((cfg.site && cfg.siteToken) || cfg.databaseUrl) return undefined;
+  const found = dataDirVersion(cfg.dbFile);
+  if (found === undefined || found === PG_MAJOR) return undefined;
+  return `this worker's memory is off, and its jobs run on the thread's brief alone: ${new DbVersionError(cfg.dbFile, found).message}`;
+}
+
+/**
+ * The `database` line for an embedded database this relay must not open as it is. An older one, or one whose upgrade
+ * stopped midway, needs `relay db upgrade`: a failure where the database is the machine's memory, a warning in site
+ * mode, where memory is the site's and the database holds only what the machine keeps for itself.
+ */
+export function databaseVersionCheck(e: DbVersionError, siteMode: boolean, siteModeHolds: string): Check {
+  const name = "database";
+  const status = siteMode ? "warn" : "fail";
+  if (!e.upgradable || e.interrupted) return { status, name, detail: e.message };
+  const holds = siteMode ? `in site mode it holds ${siteModeHolds}; relay link and relay steps check fail until then` : "it holds this machine's memory, feed, projects and tokens, and every command that reads them fails until then";
+  return { status, name, detail: `pglite at ${e.dir} was written by PostgreSQL ${e.found} and this relay runs PostgreSQL ${e.expected}; run: ${upgradeCommand(e.dir)} (${holds}; the old directory is kept as a backup)` };
+}
 
 /**
  * The `mcp` line of `relay doctor`: which mode the installed MCP entry (`relay-mcp`, the stdio server the CLIs'

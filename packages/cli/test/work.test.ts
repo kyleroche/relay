@@ -76,7 +76,7 @@ const FAKE_FX = resolve(import.meta.dirname, "fixtures", "fake-fx-login.mjs");
  * `login` adds a fake fx process in place of `container exec … fx login` (its port, code and behaviour from `fx`) and
  * a fake browser: what `open <url>` does, usually a fetch of the redirect to the listener on this machine.
  */
-function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; credentials?: boolean; doctor?: string; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
+function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: boolean; serviceLoaded?: boolean; credentials?: boolean; doctor?: string; volume?: boolean; dbUpgrade?: { ok: boolean; out: string }; fx?: { port: number; code?: string; mode?: string }; browser?: (url: string) => void; publishedPorts?: number[] } = {}) {
   const sh: string[][] = [];
   const run: string[][] = [];
   const spawned: string[][] = [];
@@ -91,7 +91,9 @@ function fakeDeps(opts: { list?: string; hasContainer?: boolean; servicesDown?: 
       }
       if (sub === "system" && sub2 === "status") return opts.servicesDown ? { ok: false, out: "apiserver is not running and not registered with launchd" } : { ok: true, out: "FIELD   VALUE\nstatus  running\nclient.version 1.5.0" };
       if (sub === "list") return { ok: true, out: opts.list ?? "[]" };
-      if (sub === "volume" && sub2 === "list") return { ok: true, out: "NAME  TYPE  DRIVER  OPTIONS" };
+      if (sub === "volume" && sub2 === "list") return { ok: true, out: `NAME  TYPE  DRIVER  OPTIONS${opts.volume ? "\nrelay-work-home  local  local  -" : ""}` };
+      // `relay db upgrade` inside: stdout on success, the progress lines and then `relay: …` on a failure
+      if (sub === "exec" && words.slice(-3).join(" ") === "relay db upgrade") return opts.dbUpgrade ?? { ok: true, out: "nothing to upgrade: the database at /home/relay/.harness/relay.pglite is already PostgreSQL 19" };
       if (sub === "exec" && words.includes("test")) return { ok: !!opts.credentials, out: "" };
       // doctor exits 1 while a login is missing; the report is its output either way
       if (sub === "exec" && words.includes("doctor")) return { ok: opts.doctor === DOCTOR_ALL, out: opts.doctor ?? "" };
@@ -342,6 +344,56 @@ describe("relay work container update", () => {
     await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--memory", "8G", "--cpus", "2"]);
     const printed = out.mock.calls.map((c) => String(c[0])).join("\n");
     expect(printed).toMatch(/container create .* --memory 8G --cpus 2 .* relay work --lanes claude --jobs 2/);
+  });
+  describe("the database in a volume an older relay used", () => {
+    const DB_UPGRADE = `exec --user relay ${CONTAINER_NAME} relay db upgrade`;
+    const update = async (dbUpgrade?: { ok: boolean; out: string }, yes = true) => {
+      const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_ALL, volume: true, ...(dbUpgrade ? { dbUpgrade } : {}) });
+      const out = vi.spyOn(console, "log").mockImplementation(() => {});
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", ...(yes ? ["--yes"] : [])]);
+      const steps = f.sh.filter((w) => w[0] === "/usr/local/bin/container" && !/^(system|list|volume)$/.test(w[1]!)).map((w) => w.slice(1).join(" "));
+      return { steps, printed: out.mock.calls.map((c) => String(c[0])).join("\n"), logged: err.mock.calls.map((c) => String(c[0])).join("\n") };
+    };
+
+    it("the plan names the command it runs inside, and runs nothing", async () => {
+      const r = await update(undefined, false);
+      expect(r.printed).toContain(`would run   /usr/local/bin/container ${DB_UPGRADE}  (carries the volume's database across when an older relay's PostgreSQL wrote it; nothing otherwise)`);
+      expect(r.steps).not.toContain(DB_UPGRADE);
+    });
+
+    it("runs relay db upgrade inside once the new container is up, before anything reads the database, and says what it did", async () => {
+      const r = await update({ ok: true, out: "upgraded /home/relay/.harness/relay.pglite from PostgreSQL 18 to 19: 2069 rows in 11 of 25 tables, each read back and compared, schema v12\nthe old directory is kept at /home/relay/.harness/relay.pglite.pg18; once relay works as before, delete it: rm -rf '/home/relay/.harness/relay.pglite.pg18'" });
+      const at = r.steps.indexOf(DB_UPGRADE);
+      expect(r.steps[at - 1]).toBe(`start ${CONTAINER_NAME}`);
+      expect(r.steps[at + 1]).toBe(`exec --user relay ${CONTAINER_NAME} test -f /home/relay/.harness/credentials.json`);
+      expect(r.steps.filter((s) => s === DB_UPGRADE)).toHaveLength(1);
+      expect(r.logged).toContain("database in the volume: upgraded /home/relay/.harness/relay.pglite from PostgreSQL 18 to 19: 2069 rows in 11 of 25 tables, each read back and compared, schema v12");
+    });
+
+    it("says nothing about a database that needed nothing", async () => {
+      const r = await update();
+      expect(r.steps).toContain(DB_UPGRADE);
+      expect(r.logged).not.toContain("database in the volume");
+      expect(r.logged).not.toContain("relay db upgrade inside failed");
+    });
+
+    it("a failure inside is reported in the command's own words with the way to retry, and the update goes on", async () => {
+      const r = await update({ ok: false, out: "fetching @electric-sql/pglite@0.5.17 (the engine that reads PostgreSQL 18 directories)\nrelay: could not fetch @electric-sql/pglite@0.5.17 from the npm registry with `npm pack` (ENOTFOUND registry.npmjs.org). The upgrade reads the old database with that engine, so it needs the registry once; nothing was changed" });
+      expect(r.logged).toContain("relay db upgrade inside failed: relay: could not fetch @electric-sql/pglite@0.5.17 from the npm registry");
+      expect(r.logged).not.toContain("failed: fetching");
+      expect(r.logged).toContain("retry with: relay work container shell, then relay db upgrade");
+      // the container is still handed to the service
+      expect(r.steps.at(-1)).toBe(`stop ${CONTAINER_NAME}`);
+    });
+
+    it("a volume made by this run has no database to carry: the command is not run", async () => {
+      const f = fakeDeps({ list: LIST_RUNNING_OLD, credentials: true, doctor: DOCTOR_ALL });
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await program(f.deps).parseAsync(["node", "relay", "work", "container", "update", "--yes"]);
+      expect(f.sh.filter((w) => w.slice(-3).join(" ") === "relay db upgrade")).toEqual([]);
+    });
   });
   it("needs a container to update", async () => {
     const f = fakeDeps();

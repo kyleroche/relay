@@ -116,7 +116,9 @@ first request (`apps/web/lib/db.ts`).
 Locally, `RELAY_DATA=db` with no `DATABASE_URL` runs the app on the same embedded PGlite file the CLI uses
 (`$RELAY_HOME/relay.pglite`, override with `RELAY_PGLITE_FILE`), so `pnpm relay init`, `relay asset put` and the web
 app share one database on one machine. Do not run the CLI and the dev server against one PGlite file at the same
-time; PGlite holds a single-process lock.
+time: PGlite is for one process and takes no lock on the directory, so two writers corrupt it. A directory written
+before relay moved to PGlite 0.6 (PostgreSQL 19) is refused with a line that names `relay db upgrade` (`--dir <path>`
+for a `RELAY_PGLITE_FILE`; `docs/MEMORY.md`, "The embedded database across PostgreSQL versions").
 
 ## 4. GitHub OAuth app (sign-in)
 

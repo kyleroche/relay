@@ -56,6 +56,16 @@ describe("hook scripts", () => {
     expect(codex.out).not.toContain("- x = y");
   });
 
+  it("session-start says in the session that the database needs `relay db upgrade`, where hooks.log would hide it", () => {
+    // a home whose database an older relay (PostgreSQL 18) wrote: the CLI refuses it before the engine opens it
+    const old = join(tmp, "harness-pg18");
+    mkdirSync(join(old, "relay.pglite"), { recursive: true });
+    writeFileSync(join(old, "relay.pglite", "PG_VERSION"), "18\n");
+    const r = spawnSync(process.execPath, [join(HOOKS, "session-start.mjs"), "--cli", "claude"], { input: JSON.stringify({ cwd: linked, session_id: "s2" }), encoding: "utf8", env: { ...process.env, RELAY_HOME: old, RELAY_SITE: "", RELAY_TOKEN: "", DATABASE_URL: "" }, timeout: 30_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(`# relay brief for demo\n\nrelay has no memory for this session: the database at ${join(old, "relay.pglite")} was written by PostgreSQL 18 and this relay runs PostgreSQL 19, which cannot open it. Run: relay db upgrade\n`);
+  });
+
   it("user-prompt skips short prompts, slash commands and unlinked cwds", () => {
     expect(runHook("user-prompt.mjs", { cwd: linked, prompt: "yes" })).toMatchObject({ status: 0, out: "" });
     expect(runHook("user-prompt.mjs", { cwd: linked, prompt: "/clear the whole conversation now" })).toMatchObject({ status: 0, out: "" });

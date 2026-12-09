@@ -47,12 +47,14 @@ export async function currentVersion(db: Db): Promise<number> {
   return typeof v === "number" ? v : typeof v === "string" ? Number(v) || 0 : 0;
 }
 
-export async function migrate(db: Db, opts: { log?: Log; dir?: string } = {}): Promise<number> {
+/** Apply the migrations the database lacks, all of them or, with `to`, only those up to that version. */
+export async function migrate(db: Db, opts: { log?: Log; dir?: string; to?: number } = {}): Promise<number> {
   const log = opts.log ?? noopLog;
   const have = await currentVersion(db);
   let applied = have;
   for (const m of loadMigrations(opts.dir)) {
     if (m.version <= have) continue;
+    if (opts.to !== undefined && m.version > opts.to) break;
     log(`schema: applying ${String(m.version).padStart(3, "0")}_${m.name}`);
     await db.transaction(async (tx) => {
       await tx.exec(m.sql);
