@@ -23,6 +23,7 @@ import { registerSteps } from "./commands/steps.ts";
 import { registerAdopt } from "./commands/adopt.ts";
 import { registerHandoff } from "./commands/handoff.ts";
 import { registerWork } from "./commands/work.ts";
+import { registerWhoami } from "./commands/whoami.ts";
 import { registerLane } from "./commands/lane.ts";
 import { registerProjectCommands } from "./commands/project.ts";
 import { openReady, RELAY_ROOT } from "./commands/_common.ts";
@@ -43,6 +44,7 @@ registerSteps(program);
 registerAdopt(program);
 registerHandoff(program);
 registerWork(program, version);
+registerWhoami(program);
 registerLane(program);
 registerProjectCommands(program);
 

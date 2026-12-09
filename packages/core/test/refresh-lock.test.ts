@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { defaultConfig, type HarnessConfig } from "../src/config.ts";
 import type { HttpFetch } from "../src/client/http.ts";
 import { readSiteConfig, writeSiteConfig } from "../src/client/site.ts";
-import { refreshSiteToken, refreshSiteTokenIfStale } from "../src/harness.ts";
+import { checkSiteToken, refreshSiteToken, refreshSiteTokenIfStale } from "../src/harness.ts";
 
 /**
  * Two processes share one credentials.json (a CLI command and the MCP bridge, a worker and a hook). A refresh rotates
@@ -253,5 +253,103 @@ describe("site token refresh across processes", () => {
     } finally {
       await new Promise((r) => server.close(r));
     }
+  });
+});
+
+/**
+ * "Is this machine joined" is the site's answer, never the credentials file's: the file is there all the same when
+ * its grant was revoked (the container tier kept such a token and said "joined"). A refusal and a site that did not
+ * answer are different verdicts, since only a refusal is a reason to ask a person for a new approval.
+ */
+describe("checkSiteToken", () => {
+  const json = (status: number, body: unknown) => ({ ok: status < 400, status, headers: { get: () => "application/json" }, text: async () => JSON.stringify(body) });
+  /** A site: the token endpoint of `server` (or none) and /api/v1/whoami accepting exactly `good`. */
+  function site(opts: { good?: string; token?: HttpFetch; whoami?: () => ReturnType<typeof json> }) {
+    const calls: string[] = [];
+    const fetchImpl: HttpFetch = async (url, init) => {
+      calls.push(url.replace(SITE, ""));
+      if (url === `${SITE}/oauth/token`) return opts.token ? opts.token(url, init) : json(400, { error: "invalid_grant", error_description: "The refresh token was revoked." });
+      if (opts.whoami) return opts.whoami();
+      return init.headers.authorization === `Bearer ${opts.good}`
+        ? json(200, { actor: "oauth:relay-cli@test", name: "oauth:relay-cli@test", scopes: ["feed:read", "memory:read"], expires_at: "2026-10-27T12:00:00.000Z", source: "db" })
+        : json(401, { title: "Unauthorized", detail: "Send a bearer token or sign in." });
+    };
+    return { fetchImpl, calls };
+  }
+  function freshCfg(h: string): HarnessConfig {
+    const expiresAt = new Date(NOW + 3_600_000).toISOString();
+    writeSiteConfig({ site: SITE, token: { token: "rly_0", refreshToken: "rrt_0", expiresAt, source: "device", tokenName: "oauth:relay-cli@test" } }, h);
+    return { ...defaultConfig(), home: h, site: SITE, siteToken: "rly_0", siteRefreshToken: "rrt_0", siteTokenExpiresAt: expiresAt, siteTokenSource: "device", siteTokenName: "oauth:relay-cli@test" };
+  }
+
+  it("accepted: the site takes the token and names it", async () => {
+    const s = site({ good: "rly_0" });
+    expect(await checkSiteToken(freshCfg(home()), { fetch: s.fetchImpl, now: NOW })).toEqual({ state: "accepted", site: SITE, name: "oauth:relay-cli@test", detail: "feed:read, memory:read; expires 2026-10-27T12:00:00.000Z" });
+    expect(s.calls).toEqual(["/api/v1/whoami"]);
+  });
+
+  it("accepted after a renewal: a token that is due is refreshed first, as a command would", async () => {
+    const h = home();
+    const server = fakeServer("rrt_0");
+    const s = site({ good: "rly_1", token: server.fetchImpl });
+    const c = await checkSiteToken(staleCfg(h), { fetch: s.fetchImpl, now: NOW });
+    expect(c.state).toBe("accepted");
+    expect(s.calls).toEqual(["/oauth/token", "/api/v1/whoami"]);
+    expect(readSiteConfig(h).token).toBe("rly_1");
+  });
+
+  it("refused: the file holds a token whose refresh the site revoked (what the container kept as joined)", async () => {
+    const h = home();
+    const s = site({ good: "rly_never" });
+    const c = await checkSiteToken(staleCfg(h), { fetch: s.fetchImpl, now: NOW });
+    expect(c).toEqual({ state: "refused", site: SITE, name: "oauth:relay-cli@test", detail: "the refresh was refused (invalid_grant: The refresh token was revoked.)" });
+    // the file is still there, which is all the old check looked at
+    expect(readSiteConfig(h).token).toBe("rly_0");
+  });
+
+  it("refused: a token that looks valid gets a 401, one renewal is tried, and the site turns that down too", async () => {
+    const s = site({ good: "rly_never" });
+    const c = await checkSiteToken(freshCfg(home()), { fetch: s.fetchImpl, now: NOW });
+    expect(c.state).toBe("refused");
+    expect(s.calls).toEqual(["/api/v1/whoami", "/oauth/token"]);
+  });
+
+  it("accepted: a 401 to a token another process rotated is answered by one renewal and a second ask", async () => {
+    const server = fakeServer("rrt_0");
+    const s = site({ good: "rly_1", token: server.fetchImpl });
+    const c = await checkSiteToken(freshCfg(home()), { fetch: s.fetchImpl, now: NOW });
+    expect(c.state).toBe("accepted");
+    expect(s.calls).toEqual(["/api/v1/whoami", "/oauth/token", "/api/v1/whoami"]);
+  });
+
+  it("refused: a pasted token with no refresh that the site answers 401 to", async () => {
+    const h = home();
+    writeSiteConfig({ site: SITE, token: { token: "rly_pasted", source: "manual" } }, h);
+    const s = site({ good: "rly_other" });
+    const c = await checkSiteToken({ ...defaultConfig(), home: h, site: SITE, siteToken: "rly_pasted", siteTokenSource: "manual" }, { fetch: s.fetchImpl, now: NOW });
+    expect(c).toEqual({ state: "refused", site: SITE, detail: "the site answered 401 to the token" });
+    expect(s.calls).toEqual(["/api/v1/whoami"]);
+  });
+
+  it("unreachable, not refused: no network, a server error, or a refresh the site could not serve", async () => {
+    const down: HttpFetch = async () => {
+      throw new Error("fetch failed");
+    };
+    expect(await checkSiteToken(freshCfg(home()), { fetch: down, now: NOW })).toEqual({ state: "unreachable", site: SITE, name: "oauth:relay-cli@test", detail: "fetch failed" });
+    expect(await checkSiteToken(staleCfg(home()), { fetch: down, now: NOW })).toMatchObject({ state: "unreachable", detail: "the refresh got no answer (fetch failed)" });
+    const s = site({ whoami: () => json(503, { title: "Service Unavailable" }) });
+    expect(await checkSiteToken(freshCfg(home()), { fetch: s.fetchImpl, now: NOW })).toMatchObject({ state: "unreachable", detail: "the site answered HTTP 503" });
+    const t = site({ token: async () => json(502, { error: "server_error" }) });
+    expect(await checkSiteToken(staleCfg(home()), { fetch: t.fetchImpl, now: NOW })).toMatchObject({ state: "unreachable", detail: "the refresh got no answer (server_error: )" });
+    // a rate limit is no verdict on the grant either
+    const r = site({ token: async () => json(429, { error: "slow_down", error_description: "Too many requests." }) });
+    expect(await checkSiteToken(staleCfg(home()), { fetch: r.fetchImpl, now: NOW })).toMatchObject({ state: "unreachable", detail: "the refresh got no answer (slow_down: Too many requests.)" });
+  });
+
+  it("none: no site, or a site without a token; nothing is asked", async () => {
+    const s = site({ good: "x" });
+    expect(await checkSiteToken({ ...defaultConfig(), home: home() }, { fetch: s.fetchImpl, now: NOW })).toEqual({ state: "none", detail: "no site: relay on this machine uses its own database" });
+    expect(await checkSiteToken({ ...defaultConfig(), home: home(), site: SITE }, { fetch: s.fetchImpl, now: NOW })).toEqual({ state: "none", site: SITE, detail: `${SITE} is configured without a token` });
+    expect(s.calls).toEqual([]);
   });
 });

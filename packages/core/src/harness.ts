@@ -5,8 +5,9 @@ import type { Harness } from "./onboard/index.ts";
 import { briefEmbedder } from "./brief/index.ts";
 import { randomBytes } from "node:crypto";
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import type { SiteTokenCheck } from "./client/check.ts";
 import { credentialsFromToken, OAuthClientError, type OAuthTokenResponse, refreshAccessToken, TOKEN_REQUEST_TIMEOUT_MS, tokenIsStale } from "./client/device.ts";
-import { type HttpFetch, httpClient, SiteModeError } from "./client/http.ts";
+import { type HttpFetch, httpClient, RelayHttpError, SiteModeError } from "./client/http.ts";
 import { localClient } from "./client/local.ts";
 import { credentialsPath, readSiteConfig, writeSiteConfig } from "./client/site.ts";
 import type { ClientMode, RelayClient } from "./client/types.ts";
@@ -121,6 +122,22 @@ function adoptStored(cfg: HarnessConfig, now: number): HarnessConfig | undefined
 }
 
 /**
+ * A renewal that failed, with the verdict as data for `checkSiteToken`: `refused` when the site answered and turned
+ * the refresh down (only a new approval joins the machine again), false when the site gave no answer.
+ */
+export class SiteTokenRenewalError extends Error {
+  constructor(
+    message: string,
+    readonly refused: boolean,
+    /** What the site said (`invalid_grant: The refresh token was revoked.`), or why there was no answer. */
+    readonly why: string,
+  ) {
+    super(message);
+    this.name = "SiteTokenRenewalError";
+  }
+}
+
+/**
  * Trade the refresh token for a new pair now, whatever the expiry says (the site answered 401 to a token that
  * looked valid: revoked, or rotated by another process). Stores the new credential and returns the config with it.
  * Under the credential lock, and only after re-reading the file: when another process renewed the credential first,
@@ -145,8 +162,8 @@ export async function refreshSiteToken(cfg: HarnessConfig, now: number = Date.no
       // A site that is down or failed on its side has not touched the grant: saying "approve again" there would have
       // the person throw a working grant away. Any answer the site did give as a refusal means a new approval.
       const unanswered = !(e instanceof OAuthClientError) || e.status >= 500 || e.status === 429;
-      if (unanswered) throw new Error(`the site token could not be renewed just now (${why}); the stored credential is unchanged and the next command tries again`);
-      throw new Error(`${site} refused to renew this machine's token (${why}); run \`relay setup --site ${site}\` to approve this machine again`);
+      if (unanswered) throw new SiteTokenRenewalError(`the site token could not be renewed just now (${why}); the stored credential is unchanged and the next command tries again`, false, why);
+      throw new SiteTokenRenewalError(`${site} refused to renew this machine's token (${why}); run \`relay setup --site ${site}\` to approve this machine again`, true, why);
     }
     const c = credentialsFromToken(r, now);
     writeSiteConfig({ site, token: { token: c.token, refreshToken: c.refreshToken, expiresAt: c.expiresAt, source: cfg.siteTokenSource ?? "device", tokenName: r.token_name ?? cfg.siteTokenName ?? null } }, cfg.home);
@@ -156,6 +173,52 @@ export async function refreshSiteToken(cfg: HarnessConfig, now: number = Date.no
     if (r.token_name) next.siteTokenName = r.token_name;
     return next;
   });
+}
+
+/**
+ * Ask the site whether it accepts this machine's token: the one place "is this machine joined" is decided, since a
+ * credentials file that holds a revoked grant looks the same on disk as one that works. A token that is due is
+ * renewed first, and a token the site answers 401 to is renewed once and asked about again (another process may have
+ * rotated it), exactly as a command would. `refused` is only ever the site's own answer: to the token (401, 403) or
+ * to its refresh (`refreshSiteToken`'s own verdict). No answer, a timeout or a server error is `unreachable`.
+ */
+export async function checkSiteToken(cfg: HarnessConfig = loadConfig(), deps: { fetch?: HttpFetch; now?: number } = {}): Promise<SiteTokenCheck> {
+  if (!cfg.site) return { state: "none", detail: "no site: relay on this machine uses its own database" };
+  const site = cfg.site;
+  if (!cfg.siteToken) return { state: "none", site, detail: `${site} is configured without a token` };
+  const now = deps.now ?? Date.now();
+  // the question waits as long as a token request does, then the site counts as not answering
+  const ask: HttpFetch = deps.fetch ?? ((u, i) => fetch(u, { ...i, signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS) }));
+  const named = cfg.siteTokenName ? { name: cfg.siteTokenName } : {};
+  const words = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+  let renewed = false;
+  /** Renew the pair; the check to return when that failed. */
+  const renew = async (): Promise<SiteTokenCheck | undefined> => {
+    renewed = true;
+    try {
+      cfg = await refreshSiteToken(cfg, now, deps.fetch ? { fetch: deps.fetch } : {});
+      return undefined;
+    } catch (e) {
+      if (e instanceof SiteTokenRenewalError) return { state: e.refused ? "refused" : "unreachable", site, ...named, detail: e.refused ? `the refresh was refused (${e.why})` : `the refresh got no answer (${e.why})` };
+      return { state: "unreachable", site, ...named, detail: words(e) };
+    }
+  };
+  if (canRefreshSiteToken(cfg) && tokenIsStale(cfg.siteTokenExpiresAt, now)) {
+    const failed = await renew();
+    if (failed) return failed;
+  }
+  for (;;) {
+    try {
+      const who = await httpClient({ site, token: cfg.siteToken!, fetch: ask }).whoami();
+      return { state: "accepted", site, name: who.name, detail: `${who.scopes.join(", ") || "no scopes"}${who.expires_at ? `; expires ${who.expires_at}` : ""}` };
+    } catch (e) {
+      if (!(e instanceof RelayHttpError)) return { state: "unreachable", site, ...named, detail: words(e) };
+      if (e.status !== 401 && e.status !== 403) return { state: "unreachable", site, ...named, detail: `the site answered HTTP ${e.status}` };
+      if (renewed || !canRefreshSiteToken(cfg)) return { state: "refused", site, ...named, detail: `the site answered ${e.status} to the token` };
+      const failed = await renew();
+      if (failed) return failed;
+    }
+  }
 }
 
 export async function openHarness(cfg: HarnessConfig = loadConfig(), opts: OpenHarnessOptions = {}): Promise<OpenHarness> {
