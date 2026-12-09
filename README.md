@@ -61,6 +61,14 @@ npx @kyleroche/relay setup --site https://relay.kyro.house --invite <code>   # z
 Agents get access the same way, by themselves: `POST /oauth/device`, a person approves the short code once, then the
 bearer token works on `/mcp` and `/api/v1` and renews itself ([Connect in one step](docs/INTEGRATIONS.md)).
 
+After updating relay, a command may say that the database under `~/.harness` was written by an older PostgreSQL
+(the embedded engine moved from PostgreSQL 18 to 19 with PGlite 0.6). One command carries it across and keeps the old
+directory as a backup ([Memory](docs/MEMORY.md#the-embedded-database-across-postgresql-versions)):
+
+```bash
+relay db upgrade                 # copies every row into a directory the new engine opens; `relay doctor` says when it is needed
+```
+
 Adding a repository is one command and one pull request to merge. `relay link` registers the repo, digests its files
 and writes the project summary (Sonnet, a few cents), adopts what Claude Code already knows about the repo on this
 machine, and proposes every repository file relay needs as one pull request against the default branch, on the branch

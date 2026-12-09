@@ -301,6 +301,7 @@ pnpm relay decide "<text>" [--project <slug> | --global] [--supersedes <id>]
 pnpm relay prefer <key> <value> --scope lane --id grok
 pnpm relay capture --transcript <path> [--source claude|codex|grok] [--dry-run] [--all]
 pnpm relay memory history [--project <slug>] [--current]         # decisions including superseded ones
+pnpm relay db upgrade [--fresh] [--dir <path>]                   # carry the embedded database across a PostgreSQL major after a relay update (below)
 pnpm relay task create --title <t> --lane claude|codex|grok|nodes|any [--model <id>] [--key <k>]   # open a task: a thread in the project's queue on the board (docs/WORKERS.md)
 pnpm relay task get <id> | relay task ls [--state review]                                  # the board's state; <id> is the board's message ID
 ```
@@ -369,3 +370,61 @@ shipped migration was edited.
   site token lives in `credentials.json` next to it.
 
 `relay doctor` reports database reachability and schema version alongside the CLI login checks.
+
+### The embedded database across PostgreSQL versions
+
+The embedded database is PGlite, and each PGlite release is one PostgreSQL major: 0.5 is PostgreSQL 18, 0.6, which
+relay pins now, is PostgreSQL 19. An engine opens only data directories of its own major, so after a relay update
+that moves the pin, `~/.harness/relay.pglite` is a directory the new engine cannot read. relay looks at the
+directory's `PG_VERSION` file before the engine does and fails with one line:
+
+```text
+relay: the database at ~/.harness/relay.pglite was written by PostgreSQL 18 and this relay runs PostgreSQL 19, which cannot open it. Run: relay db upgrade
+```
+
+`relay doctor` says the same on its `database` line: a failure in local mode, where the database is the machine's
+memory, and a warning in site mode, where memory is the site's and the directory holds what the machine keeps for
+itself (`relay link`'s file digests, the usage rows of its own digests and step checks, and onboarded vendor
+guidance). The session-start hook prints it into the session instead of a brief, since a hook's errors otherwise go
+only to `~/.harness/cache/hooks.log`. A worker in local mode says it when it starts and on the `memory` line of
+`relay work status`, because its jobs then run on the thread's brief alone.
+
+`relay db upgrade` is the whole way across. Until its last step the old directory stays in its place, opened only
+the way every relay command opened it:
+
+1. It asks the system which other processes have files under the directory open (`/proc` on Linux, `lsof`
+   elsewhere) and stops, naming their pids, while one does: an agent session's relay MCP server in local mode,
+   `relay work`, a local web app. PGlite takes no lock on a directory, and a process that went on writing into it
+   through the swap would corrupt the new database, so there is no flag to skip this. A `postmaster.pid` left by a
+   process that was killed is not a holder and does not stop it.
+2. It gets the engine that wrote the directory (`@electric-sql/pglite@0.5.17` and its pgvector build) from the npm
+   registry with `npm pack`, into a directory under `~/.harness/cache` that it deletes before it returns, and
+   unpacks a tarball only when its sha512 is the one pinned in `packages/core/src/db/upgrade.ts`, the hash relay's
+   lockfile held while that version was its dependency. The old engine is fetched and not shipped because one
+   machine needs it once: as a dependency it would add a second Postgres, 26 MB, to every install for as long as
+   the upgrade exists. `npm pack` is used because npm is how relay reached the machine, so the registry, proxy and
+   certificates it is configured with apply.
+3. It opens the old directory with that engine and builds a new one beside it (`relay.pglite.upgrading`) with this
+   relay's engine: the schema from relay's own migrations, run up to the version the old database is at, then every
+   table's rows through `COPY`, then the sequences' positions. Generated columns (the full-text `tsv`) are computed
+   again by the new engine.
+4. It reads each table back from the new database and compares the rows with what the old engine wrote, byte for
+   byte. What the old database holds that relay's schema does not (a table, column, view, index, trigger or
+   function someone added by hand) is not carried: the command names each one in a "not carried over" line, and
+   they stay in the old directory.
+5. It checks once more that no other process has the directory open, renames the old directory to
+   `relay.pglite.pg18` and the new one into its place, and prints how many rows it carried and the `rm -rf` line
+   for the backup. The backup is the database as it was; relay never deletes it.
+
+A failure at any step before the last leaves `~/.harness/relay.pglite` as it was. If the machine stops between the
+two renames of the last step, there is a backup and a finished new directory and nothing at `relay.pglite`: relay
+does not start an empty database there, every command fails with a line that names `relay db upgrade`, and that
+command puts the new directory in place. After the upgrade a relay older than this release cannot open
+`relay.pglite`; the backup is the directory it reads.
+
+`--fresh`, accepted only in site mode, skips the old engine and the network: it sets the directory aside and starts
+an empty database, the digests, usage rows and guidance stay in the backup, and the next `relay link` in each repo
+digests its files again, which costs model calls. `--dir <path>` upgrades a directory other than relay's own
+(`RELAY_PGLITE_FILE` of a local web app). A lane's sandbox denies the backup and the directory under construction
+like the database itself. In the container tier, `relay work container update` runs the command inside the
+container, where the volume holds the database.

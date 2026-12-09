@@ -494,7 +494,7 @@ loosen it. Inside it a command may:
 |---|---|
 | read and write the clone; write the pnpm and npm stores (`~/Library/pnpm`, `~/.local/share/pnpm`, `~/.npm`, their caches) | write anywhere else (`~`, `/tmp` outside Claude Code's own, another repository) |
 | reach `registry.npmjs.org`, `registry.yarnpkg.com`, `github.com`, `objects.githubusercontent.com`, `codeload.github.com`, `fonts.googleapis.com`, `fonts.gstatic.com`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`, `proxy.golang.org`, plus `RELAY_LANE_ALLOWED_DOMAINS` and the hosts of the capability sets the task was granted; bind localhost ports | reach any other host (the local proxy answers 403; `strictAllowlist`) |
-| read the rest of the filesystem the worker's user can read | read relay's own secrets (`~/.harness/credentials.json`, `config.json`, `work.log`, `relay.pglite`), `~/.claude`, `~/.claude.json`, `~/.codex`, `~/.grok`, `~/.fx`, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig`, or the login the worker reaches the board with: the Vercel CLI's auth directories (`~/Library/Application Support/com.vercel.cli`, `~/.local/share/com.vercel.cli`), `~/.vercel` and `~/.config/board` |
+| read the rest of the filesystem the worker's user can read | read relay's own secrets (`~/.harness/credentials.json`, `config.json`, `work.log`, `relay.pglite` and the backup `relay db upgrade` keeps beside it, `relay.pglite.pg18`), `~/.claude`, `~/.claude.json`, `~/.codex`, `~/.grok`, `~/.fx`, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig`, or the login the worker reaches the board with: the Vercel CLI's auth directories (`~/Library/Application Support/com.vercel.cli`, `~/.local/share/com.vercel.cli`), `~/.vercel` and `~/.config/board` |
 
 The sandbox wraps Bash, not the Read/Edit/Write tools, so the same paths are denied again with `permissions.deny`
 rules and `blockReadsOutsideWorkingDirectories` keeps the Read tool inside the clone. The Claude Code process itself
@@ -682,7 +682,10 @@ command for that: it prints the plan and `--yes` does it. It builds `relay-worke
 (never the volume), recreates it with exactly the flags `--install` would use today (new defaults such as published
 ports apply), carrying over what the old container was created with (the baked `relay work` arguments, without
 options `relay work` does not take; the passthrough environment, the worker name; `--memory` and `--cpus`, which
-can be overridden), starts it, and checks the volume: `/home/relay/.harness/credentials.json` there means the site
+can be overridden), starts it, runs `relay db upgrade` inside (the volume's database, when the relay in the old image
+wrote it with an older PostgreSQL than the new image's engine opens; nothing otherwise; a failure there is logged
+with the way to retry, and the update goes on), and checks the volume:
+`/home/relay/.harness/credentials.json` there means the site
 is already joined, so `relay setup --site` is skipped and the plan says `site: joined as <name> (kept)`; otherwise,
 when a site is known, the device flow runs as at install (`--site`, `--invite`). It then reads `relay doctor` inside
 and prints `relay work container login all` with the by-hand list under it, `kept` marking the logins the volume
@@ -810,6 +813,10 @@ Claude Code cloud sessions) are not lanes: nothing on the board or the site hand
   *which relay work no longer takes*: the service exits on the option. `relay work --install --yes` writes the file
   again; `relay work container update --yes` recreates a container without them.
 - `relay work` says *no lanes to serve*: `relay doctor` shows which login is missing; log in, or force with `--lanes`.
+- `relay work` says *this worker's memory is off* (and `relay work status` has a `memory` line): the machine is in
+  local mode and its database under `~/.harness` was written by an older PostgreSQL than this relay's engine opens,
+  so jobs get only the brief in the task's thread. Stop the worker, run `relay db upgrade`, start it again
+  (`docs/MEMORY.md`, "The embedded database across PostgreSQL versions").
 - The log says *could not look for work* with `claim_too_wide` or `channel_tree_too_large`: a claim looks under
   `work/` once for every owner in `board.from`. Name fewer owners (`relay setup --board --from …`).
 - A task stays `queued`: no online worker serves its lane, or its owner is not one the workers take tasks from
