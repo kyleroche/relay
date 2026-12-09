@@ -9,3 +9,7 @@ overrides:
 # build scripts pnpm may run (pnpm 12 blocks the rest); esbuild downloads its binary in postinstall
 allowBuilds:
   esbuild: true
+# what a dependency may do besides run (pnpm 12.28): the ai package ships agent skills, which nothing here installs
+permissions:
+  ai:
+    skills: false
