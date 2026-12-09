@@ -21,8 +21,6 @@ export const CONTAINER_IMAGE = "relay-worker";
 export const CONTAINER_USER = "relay";
 export const CONTAINER_HOME = "/home/relay";
 export const CONTAINER_RELAY_HOME = `${CONTAINER_HOME}/.harness`;
-/** The site token `relay setup --site` inside writes; present in the volume means the container has joined already. */
-export const CONTAINER_CREDENTIALS = `${CONTAINER_RELAY_HOME}/credentials.json`;
 /** Host environment `--install` passes into the container when set, and `update` carries over from the container. */
 export const CONTAINER_PASSTHROUGH_ENV = ["RELAY_LANE_ALLOWED_DOMAINS", "RELAY_BOARD_TEAM", "RELAY_BOARD_NAME", "RELAY_BOARD_FROM", "RELAY_MODEL_CLAUDE", "RELAY_MODEL_CODEX", "RELAY_MODEL_GROK"] as const;
 /** Set in the image; `relay work` inside reads it to know it is the container worker. */
@@ -56,8 +54,7 @@ export interface ContainerSpec {
   context: string;
   /** `npm install -g` spec for relay when the context has no tarball (the npm package's own version). */
   relaySpec?: string;
-  /** The hosted relay the worker inside joins (`relay setup --site`). */
-  site: string;
+  /** An invite the join inside redeems instead of running the device flow (`relay setup --site <url> --invite`). */
   invite?: string;
   /** The worker's name and the Mac's hostname, both passed into the container as environment. */
   workerName: string;
@@ -97,14 +94,21 @@ export interface ContainerPlan {
   attach: string[];
   stop: string[];
   remove: string[];
-  /** Interactive: `relay setup --site` inside, as the relay user; the device flow prints its code to this terminal. */
-  setup: string[];
+  /**
+   * Interactive: `relay setup --site <site>` inside, as the relay user; the device flow prints its code to this
+   * terminal. It keeps a token the site still accepts and asks for a new approval only when there is none or the
+   * site refuses the one in the volume.
+   */
+  join: (site: string) => string[];
   /** `relay work container shell`. */
   shell: string[];
   /** `relay doctor` inside, non-interactive. */
   doctor: string[];
-  /** Exit 0 when the site token is in the volume (`test -f /home/relay/.harness/credentials.json`): no device flow needed. */
-  credentials: string[];
+  /**
+   * `relay whoami --json` inside: whether the site accepts the token in the volume, as one JSON line
+   * (`parseSiteTokenCheck`). The file being there is not the answer: a revoked grant leaves it in place.
+   */
+  siteCheck: string[];
   logs: (follow: boolean, lines?: number) => string[];
   /** `container exec --user relay …` for any command inside. */
   exec: (argv: string[], interactive?: boolean) => string[];
@@ -139,6 +143,7 @@ export function containerPlan(s: ContainerSpec): ContainerPlan {
     [LOGIN_PORTS_ENV]: LOGIN_CALLBACK_PORTS.join(" "),
     ...(s.env ?? {}),
   };
+  const join = (site: string) => exec(["relay", "setup", "--site", site, "--name", `relay-cli@${s.workerName}`, ...(s.invite ? ["--invite", s.invite] : [])], true);
   return {
     // --pull and --no-cache: the Dockerfile installs whatever is current (the base image, apt, gh, fx, Claude Code,
     // the Vercel CLI), and a cached layer would keep the versions of the build before, so an update updated nothing.
@@ -177,10 +182,10 @@ export function containerPlan(s: ContainerSpec): ContainerPlan {
     attach: [s.bin, "start", "--attach", CONTAINER_NAME],
     stop: [s.bin, "stop", CONTAINER_NAME],
     remove: [s.bin, "delete", CONTAINER_NAME],
-    setup: exec(["relay", "setup", "--site", s.site, "--name", `relay-cli@${s.workerName}`, ...(s.invite ? ["--invite", s.invite] : [])], true),
+    join,
     shell: exec(["bash"], true),
     doctor: exec(["relay", "doctor"]),
-    credentials: exec(["test", "-f", CONTAINER_CREDENTIALS]),
+    siteCheck: exec(["relay", "whoami", "--json"]),
     logs: (follow, lines) => [s.bin, "logs", ...(follow ? ["--follow"] : []), ...(lines ? ["-n", String(lines)] : []), CONTAINER_NAME],
     exec,
     login: {
@@ -196,7 +201,9 @@ export function containerPlan(s: ContainerSpec): ContainerPlan {
 
 /** The one command that makes every missing login from the Mac (docs/WORKERS.md, "Isolation"; login.ts). */
 export const CONTAINER_LOGIN_COMMAND = "relay work container login all";
-export const CONTAINER_LOGIN_COMMAND_WHY = "one command; opens this Mac's browser for each login and skips the ones already in the volume (claude, gh, vercel for the board, then the optional codex and grok)";
+/** Joins the hosted relay from inside when the site does not accept the token in the volume; part of `login all`. */
+export const CONTAINER_SITE_LOGIN_COMMAND = "relay work container login site";
+export const CONTAINER_LOGIN_COMMAND_WHY = "one command; opens this Mac's browser for each login and skips the ones already in the volume (the site again when it refuses its token, claude, gh, vercel for the board, then the optional codex and grok)";
 
 /**
  * The manual fallback: the login commands the operator runs inside, in order; printed under CONTAINER_LOGIN_COMMAND
@@ -249,13 +256,6 @@ export function loginStatesFromDoctorOutput(text: string): LoginStates {
     codex: doctorLine(text, "login:codex")?.status === "ok" || fx.includes("codex"),
     grok: doctorLine(text, "cli:grok")?.status === "ok" || fx.includes("grok"),
   };
-}
-
-/** The token's name from doctor's `auth` line inside (`… as oauth:relay-cli@mac-container, expires …`). */
-export function tokenNameFromDoctorOutput(text: string): string | undefined {
-  const line = doctorLine(text, "auth");
-  const m = line ? /\bas (\S+?),?(?:\s|$)/.exec(line.detail) : null;
-  return m?.[1];
 }
 
 export interface LoginStep {

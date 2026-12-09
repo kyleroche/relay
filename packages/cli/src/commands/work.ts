@@ -31,7 +31,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSy
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
+import { CONTAINER_CPUS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_SITE_LOGIN_COMMAND, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, parseSiteTokenCheck, replayUrl, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect, type SiteTokenCheck } from "@relay/core";
 import { log, onPath, openReady } from "./_common.ts";
 import { bwrapProbe, containerReport, detectLanes, inContainer, type ContainerReport } from "./probes.ts";
 
@@ -439,7 +439,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     });
   container
     .command("status")
-    .description(`whether ${CONTAINER_NAME} exists and runs, then \`relay doctor\` inside and the lanes it would serve`)
+    .description(`whether ${CONTAINER_NAME} exists and runs, then \`relay doctor\` inside, the lanes it would serve, and whether the site accepts the token in the volume`)
     .action(() => {
       const c = needContainer();
       // with the services down `container list` shows nothing, which would read as "no container"
@@ -453,6 +453,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       const doctor = deps.sh(c.plan.doctor, { timeoutMs: 120_000 }).out;
       if (doctor) console.log(doctor.replace(/^/gm, "  "));
       console.log(lanesLine(doctor));
+      console.log(siteLine(parseSiteTokenCheck(deps.sh(c.plan.siteCheck, { timeoutMs: 60_000 }).out)));
     });
   container
     .command("stop")
@@ -510,9 +511,9 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     });
   container
     .command("update")
-    .description(`rebuild the ${CONTAINER_IMAGE} image from this relay and recreate ${CONTAINER_NAME} on it with today's flags; the ${CONTAINER_VOLUME} volume, its site token and its logins stay. Run after git pull or a package upgrade; prints the plan, --yes does it`)
-    .option("--site <url>", "the hosted relay to join inside, only when the volume holds no site token (default: the site this machine is in)")
-    .option("--invite <code>", "redeem an invite inside instead of the device flow, only when the volume holds no site token")
+    .description(`rebuild the ${CONTAINER_IMAGE} image from this relay and recreate ${CONTAINER_NAME} on it with today's flags; the ${CONTAINER_VOLUME} volume and its logins stay, and so does its site token while the site accepts it (one it refuses is replaced: the device flow runs again). Run after git pull or a package upgrade; prints the plan, --yes does it`)
+    .option("--site <url>", "the hosted relay to join inside, only when the volume holds no token the site accepts (default: the site this machine is in)")
+    .option("--invite <code>", "redeem an invite inside instead of the device flow, only when the volume holds no token the site accepts")
     .option("--memory <size>", "the VM's memory (default: what the container has now)")
     .option("--cpus <n>", "the VM's CPUs (default: what the container has now)")
     .option("--yes", "rebuild the image and recreate the container")
@@ -520,7 +521,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
   container
     .command("login [provider]")
     .description(
-      `make the vendor logins inside ${CONTAINER_NAME} from this Mac: ${LOGIN_PROVIDERS.join(", ")} or all (default). The ones relay doctor inside already reports are skipped. codex and grok: fx's authorize URL opens in this Mac's browser and the redirect is caught here; claude, gh and vercel: the CLI runs in this terminal (paste a code, device code)`,
+      `make the logins inside ${CONTAINER_NAME} from this Mac: ${LOGIN_PROVIDERS.join(", ")}, site, or all (default). The vendor logins relay doctor inside already reports are skipped. codex and grok: fx's authorize URL opens in this Mac's browser and the redirect is caught here; claude, gh and vercel: the CLI runs in this terminal (paste a code, device code). site: joins the hosted relay this Mac is in from inside (the device flow prints its code here), only when the site does not accept the token in the volume`,
     )
     .option("--force", "log in again even when the volume already holds that login")
     .option("--no-open", "print each authorize URL instead of opening this Mac's browser")
@@ -535,7 +536,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
   }
 
   interface LoginResult {
-    provider: LoginProvider;
+    provider: LoginProvider | "site";
     outcome: "ok" | "skipped" | "failed";
     detail?: string;
     /** Print the by-hand steps for this provider under the failure. */
@@ -547,21 +548,30 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
    * and gh run in this terminal (`container exec -it`); for codex and grok fx runs with its browser off, the
    * authorize URL it prints is opened here, and the browser's redirect is caught by a listener on this Mac at the
    * port fx registered, then handed to the login server inside (login.ts). Logins the volume already holds are
-   * skipped unless --force. Ends with the lanes line from `relay doctor` inside.
+   * skipped unless --force. `site` (and `all`, first) joins the hosted relay from inside when the site does not accept
+   * the token in the volume. Ends with the lanes line from `relay doctor` inside and the site line.
    */
   async function containerLogin(which: string, o: { force?: boolean; open: boolean; timeout: string }): Promise<void> {
     const c = needContainer();
-    if (which !== "all" && !isLoginProvider(which)) throw new Error(`login: '${which}' is not one of ${[...LOGIN_PROVIDERS, "all"].join(", ")}`);
-    const wanted: LoginProvider[] = which === "all" ? [...LOGIN_PROVIDERS] : [which];
+    if (which !== "all" && which !== "site" && !isLoginProvider(which)) throw new Error(`login: '${which}' is not one of ${[...LOGIN_PROVIDERS, "site", "all"].join(", ")}`);
+    const wanted: LoginProvider[] = which === "all" ? [...LOGIN_PROVIDERS] : which === "site" ? [] : [which];
     const timeoutMs = Math.max(1, Number(o.timeout) || LOGIN_TIMEOUT_MS / 1000) * 1000;
-    const state = containerStateFrom(deps.sh([c.bin, "list", "--all", "--format", "json"]).out);
+    const listJson = deps.sh([c.bin, "list", "--all", "--format", "json"]).out;
+    const state = containerStateFrom(listJson);
     if (!state.exists) throw new Error(`no ${CONTAINER_NAME} container; create it with: relay work --isolation container --install --yes`);
     if (!state.running) throw new Error(`${CONTAINER_NAME} is not running; start it with: relay work container start`);
-    // doctor exits 1 while a login is missing; the report is its output either way
-    const have = loginStatesFromDoctorOutput(deps.sh(c.plan.doctor, { timeoutMs: 120_000 }).out);
     const results: LoginResult[] = [];
+    let site: SiteTokenCheck | undefined;
+    if (which === "all" || which === "site") {
+      // the token is named for the worker the container was created as
+      const r = siteLogin(needContainer(containerSettingsFrom(listJson)).plan, which === "site");
+      site = r.site;
+      if (r.result) results.push(r.result);
+    }
+    // doctor exits 1 while a login is missing; the report is its output either way
+    const have = wanted.length ? loginStatesFromDoctorOutput(deps.sh(c.plan.doctor, { timeoutMs: 120_000 }).out) : undefined;
     for (const p of wanted) {
-      if (have[p] && !o.force) {
+      if (have?.[p] && !o.force) {
         console.log(`${p.padEnd(7)} already in the volume (relay doctor inside); skipped (--force logs in again)`);
         results.push({ provider: p, outcome: "skipped" });
         continue;
@@ -578,7 +588,48 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     const now = loginStatesFromDoctorOutput(after);
     console.log(`logins:    ${LOGIN_PROVIDERS.map((p) => `${p} ${now[p] ? "ok" : "missing"}`).join(", ")} (relay doctor inside)`);
     console.log(lanesLine(after));
+    // a machine with no site anywhere is not told about one: a hosted relay is optional
+    if (which === "site" || site?.site || (which === "all" && !site)) console.log(siteLine(site));
     if (results.some((r) => r.outcome === "failed")) process.exitCode = 1;
+  }
+
+  /**
+   * The site as a login: ask it whether it accepts the token in the volume and run `relay setup --site` inside (the
+   * device flow, in this terminal) when it refuses it or there is none. A site that gives no answer is left alone.
+   * The site joined is the one this Mac is in, else the one the volume's token is for. Under `all` a machine with no
+   * site is passed over in silence, and nothing here fails the command unless `site` was asked for by name.
+   */
+  function siteLogin(p: ContainerPlan, asked: boolean): { site: SiteTokenCheck | undefined; result?: LoginResult } {
+    const ask = () => parseSiteTokenCheck(deps.sh(p.siteCheck, { timeoutMs: 60_000 }).out);
+    const say = (m: string) => console.log(`${"site".padEnd(7)} ${m}`);
+    const s = ask();
+    if (!s) {
+      say("not checked: relay whoami inside gave no answer (relay work container update --yes brings a relay that has it)");
+      return { site: s, ...(asked ? { result: { provider: "site", outcome: "failed", detail: "no answer from relay whoami inside" } } : {}) };
+    }
+    if (s.state === "accepted") {
+      say(`joined as ${s.name}: ${s.site} accepts the token in the volume; skipped`);
+      return { site: s, result: { provider: "site", outcome: "skipped" } };
+    }
+    if (s.state === "unreachable") {
+      say(`${s.site} gave no answer from inside (${s.detail}); the token in the volume is kept, try again when the site answers`);
+      return { site: s, ...(asked ? { result: { provider: "site", outcome: "failed", detail: s.detail } } : {}) };
+    }
+    const target = readSiteConfig().site ?? s.site;
+    if (!target) {
+      if (asked) throw new Error("login site: no site to join. Put this Mac in site mode first (relay setup --site <url>), or name one: relay work container update --site <url>");
+      return { site: s };
+    }
+    say(s.state === "refused" ? `${s.site} refuses the token in the volume (${s.detail}); joining ${target} again from inside (approve the code it prints)…` : `joining ${target} from inside (approve the code it prints)…`);
+    const code = deps.run(p.join(target));
+    const after = ask();
+    if (after?.state === "accepted") {
+      say(`joined as ${after.name}`);
+      return { site: after, result: { provider: "site", outcome: "ok" } };
+    }
+    const detail = code !== 0 ? `relay setup --site inside exited ${code}` : (after?.detail ?? "no answer from relay whoami inside");
+    say(`FAILED: ${detail}`);
+    return { site: after, result: { provider: "site", outcome: "failed", detail } };
   }
 
   /** Claude Code's /login (paste a code), and gh's and Vercel's device flows: the CLI runs in this terminal, inside the container. */
@@ -728,12 +779,16 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     });
   }
 
-  /** The container CLI, checked, and the plan for this machine (no site needed for the wrappers). */
-  function needContainer(): { bin: string; plan: ContainerPlan } {
+  /**
+   * The container CLI, checked, and the plan for this machine. `as` is the container's own row from `container list`:
+   * a command that names the worker inside (the site join names its token for it) takes the name the container was
+   * created with, which `--name` at install may have set, not one derived from this Mac's hostname.
+   */
+  function needContainer(as?: { workerName?: string; host?: string }): { bin: string; plan: ContainerPlan } {
     const bin = deps.onPath("container");
     if (!bin) throw new Error("Apple's container CLI is not on PATH. Install it from https://github.com/apple/container/releases, then: container system start");
-    const host = hostname();
-    return { bin, plan: containerPlan({ bin, image: `${CONTAINER_IMAGE}:${version}`, context: join(relayHome(), "container"), site: readSiteConfig().site ?? "", workerName: containerWorkerName(host), host }) };
+    const host = as?.host ?? hostname();
+    return { bin, plan: containerPlan({ bin, image: `${CONTAINER_IMAGE}:${version}`, context: join(relayHome(), "container"), workerName: as?.workerName ?? containerWorkerName(host), host }) };
   }
 
   /** Foreground container mode: keep this process attached to the container (what the service runs). */
@@ -890,13 +945,25 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
   }
 
   /**
-   * Inside a running container: is the site token in the volume, and what does `relay doctor` there say about the
-   * logins? Both are read-only probes; doctor exits 1 while a login is missing and its report is still the answer.
+   * Inside a running container: does the site accept the token in the volume, and what does `relay doctor` there say
+   * about the logins? Both are read-only probes. The site is asked (`relay whoami --json` inside), because a token
+   * file is in the volume all the same when its grant was revoked; `site` is undefined when the check gave no answer
+   * (a relay inside from before `whoami`, or an exec that failed), which is not a verdict. Doctor exits 1 while a
+   * login is missing and its report is still the answer.
    */
-  function probeInside(c: ContainerPlan): { credentials: boolean; doctor: string } {
-    const credentials = deps.sh(c.credentials, { timeoutMs: 60_000 }).ok;
+  function probeInside(c: ContainerPlan): { site: SiteTokenCheck | undefined; doctor: string } {
+    const site = parseSiteTokenCheck(deps.sh(c.siteCheck, { timeoutMs: 60_000 }).out);
     const doctor = deps.sh(c.doctor, { timeoutMs: 120_000 }).out;
-    return { credentials, doctor };
+    return { site, doctor };
+  }
+
+  /** `site:` as `relay work container status` and `login` print it: what the site said about the token in the volume, and the fix. */
+  function siteLine(s: SiteTokenCheck | undefined): string {
+    if (!s) return "site:      unknown (relay whoami inside gave no answer; relay work container update --yes brings a relay that has it)";
+    if (s.state === "accepted") return `site:      joined as ${s.name} (${s.site} accepts the token in the volume)`;
+    if (s.state === "refused") return `site:      NOT joined: ${s.site} refuses the token in the volume (${s.detail}); the worker runs without relay's memory until it joins again: ${CONTAINER_SITE_LOGIN_COMMAND}`;
+    if (s.state === "unreachable") return `site:      ${s.site} gave no answer from inside (${s.detail}); the token in the volume is kept`;
+    return `site:      none${s.site ? ` (${s.detail})` : ""}; the worker needs only its Vercel login for the board, and joins a hosted relay with: ${CONTAINER_SITE_LOGIN_COMMAND}`;
   }
 
   /** The login sequence for the operator, with the logins the volume already holds marked kept. */
@@ -912,9 +979,10 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
 
   /**
    * `relay work --isolation container --install` and `relay work container update`, one flow: build the image, keep or
-   * create the volume, replace the container, join the site inside only when the volume holds no token, print the
+   * create the volume, replace the container, join the site inside unless the site accepts the token in the volume
+   * (none there, or one the site refuses: both run the device flow; a site that gives no answer does not), print the
    * logins still to make, install the service. `update` carries the running container's arguments, environment and
-   * size over, so a `git pull` or a package upgrade is one command and no new device flow.
+   * size over, so a `git pull` or a package upgrade is one command, and no new device flow while the token works.
    */
   function containerInstall(o: WorkOptions, mode: "install" | "update"): void {
     if (o.lanes) assertBuiltinLanes(list(o.lanes));
@@ -944,7 +1012,6 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       image,
       context,
       ...(rp.layout === "package" ? { relaySpec: `@kyleroche/relay@${version}` } : {}),
-      site: site ?? "",
       ...(o.invite ? { invite: o.invite } : {}),
       workerName,
       host: previous?.host ?? host,
@@ -956,9 +1023,10 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     const volumes = deps.sh([bin, "volume", "list"]).out;
     const haveVolume = new RegExp(`^${CONTAINER_VOLUME}\\b`, "m").test(volumes);
     const serviceInstalled = existsSync(service.path);
-    // what the volume holds can be read now only while the container runs; otherwise it is read after the recreate
+    // what the volume holds can be asked about now only while the container runs; otherwise it is asked after the recreate
     const now = stateNow.running ? probeInside(c) : undefined;
-    const joinedAs = (doctor: string | undefined) => (doctor && tokenNameFromDoctorOutput(doctor)) ?? `relay-cli@${workerName}`;
+    // the site a join inside asks: the one named here or this Mac's, else the one the volume's own token is for
+    const joinSite = (inside: SiteTokenCheck | undefined) => site ?? inside?.site;
     const carried = previous ? [previous.args.length ? previous.args.join(" ") : "", ...Object.keys(previous.env), previous.memory ? `--memory ${previous.memory}` : "", previous.cpus ? `--cpus ${previous.cpus}` : ""].filter(Boolean) : [];
 
     console.log(`image       ${image}: ${rp.layout === "checkout" ? "relay built from this checkout (pnpm --filter @kyleroche/relay build, npm pack into the context)" : `relay from npm (@kyleroche/relay@${version})`}`);
@@ -969,10 +1037,19 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     if (stateNow.exists) console.log(`would run   ${c.stop.join(" ")}; ${c.remove.join(" ")}  (recreated from the new image with today's flags; the volume keeps the logins)`);
     console.log(`would run   ${c.create.join(" ")}${carried.length ? `  (carried over: ${carried.join(", ")})` : ""}`);
     console.log(`would run   ${c.start.join(" ")}`);
-    console.log(`would run   ${c.credentials.join(" ")}  (a site token in the volume means no device flow)`);
-    if (now?.credentials) console.log(`site        joined as ${joinedAs(now.doctor)} (kept: ${CONTAINER_CREDENTIALS} is in the volume)`);
-    else if (!site) console.log(`site        none in the volume yet${now ? "" : " as far as this Mac can tell"}: pass --site <url> (or put this Mac in site mode) and relay setup --site runs inside`);
-    else console.log(`would run   ${c.setup.join(" ")}  (interactive: the device flow prints its code here${now ? "" : `; skipped when ${CONTAINER_CREDENTIALS} is in the volume`})`);
+    console.log(`would run   ${c.siteCheck.join(" ")}  (asks the site whether it accepts the token in the volume; only then is there no device flow)`);
+    {
+      const s = now?.site;
+      const target = joinSite(s);
+      const join = (why: string) => console.log(`would run   ${c.join(target!).join(" ")}  (interactive: the device flow prints its code here${why})`);
+      if (s?.state === "accepted") console.log(`site        joined as ${s.name} (kept: ${s.site} accepts the token in the volume)`);
+      else if (s?.state === "unreachable") console.log(`site        ${s.site} gives no answer from inside (${s.detail}): the token in the volume is kept, and no device flow runs unless the site refuses it after the recreate`);
+      else if (s?.state === "refused") {
+        console.log(`site        NOT joined: the token is in the volume but ${s.site} refuses it (${s.detail})`);
+        join(", to approve this machine again");
+      } else if (!target) console.log(`site        none in the volume yet${s ? "" : " as far as this Mac can tell"}: pass --site <url> (or put this Mac in site mode) and relay setup --site runs inside`);
+      else join(s ? "" : "; skipped when the site accepts the token in the volume");
+    }
     console.log(`would run   ${c.stop.join(" ")}  (the service attaches to a stopped container)`);
     console.log(`would write ${service.path}:\n`);
     console.log(service.content.replace(/^/gm, "    "));
@@ -1013,19 +1090,33 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       if (!r.ok) throw new Error(`${bin} create failed: ${r.out.split("\n")[0] ?? ""}`);
       log(`created ${CONTAINER_NAME} from ${image} (worker ${workerName}, volume ${CONTAINER_VOLUME} at ${CONTAINER_HOME}, no host mounts)`);
     }
-    // 5. start it so exec can reach it; join the site inside only when the volume has no token; read the logins; stop it for the service to attach
+    // 5. start it so exec can reach it; ask the site about the token in the volume and join inside unless it accepts
+    // it; read the logins; stop it for the service to attach
     {
       const r = deps.sh(c.start, { timeoutMs: 120_000 });
       if (!r.ok) throw new Error(`${bin} start failed: ${r.out.split("\n")[0] ?? ""}`);
     }
     let after = probeInside(c);
-    if (after.credentials) log(`site: joined as ${joinedAs(after.doctor)} (kept)`);
-    else if (!site) log(`site: none. The worker inside needs only its Vercel login for the board; it runs without relay's memory until it joins a hosted relay (relay work container shell, then relay setup --site <url>)`);
-    else {
-      log(`joining ${site} from inside the container (approve the code it prints)…`);
-      const setupCode = deps.run(c.setup);
-      if (setupCode !== 0) log(`relay setup --site inside exited ${setupCode}; the worker waits for it. Retry with: relay work container shell, then relay setup --site ${site}`);
-      after = probeInside(c);
+    // said again under the last lines, where it is read: a worker that is not joined runs without relay's memory
+    let notJoined: string | undefined;
+    {
+      const s = after.site;
+      const target = joinSite(s);
+      if (s?.state === "accepted") log(`site: joined as ${s.name} (kept: ${s.site} accepts the token in the volume)`);
+      else if (!s) log(`site: could not ask inside whether the site accepts the token (${c.siteCheck.slice(-3).join(" ")} gave no answer); nothing was changed. Check with: relay work container status`);
+      else if (s.state === "unreachable") log(`site: ${s.site} gave no answer from inside (${s.detail}); the token in the volume is kept and no new approval is asked for. Check with: relay work container status`);
+      else if (!target) log(`site: none. The worker inside needs only its Vercel login for the board; it runs without relay's memory until it joins a hosted relay (relay work container shell, then relay setup --site <url>)`);
+      else {
+        if (s.state === "refused") log(`site: the token is in the volume but ${s.site} refuses it (${s.detail}); this machine has to be approved again`);
+        log(`joining ${target} from inside the container (approve the code it prints)…`);
+        const setupCode = deps.run(c.join(target));
+        after = probeInside(c);
+        if (after.site?.state === "accepted") log(`site: joined as ${after.site.name}`);
+        else {
+          notJoined = `${CONTAINER_NAME} is NOT joined to ${target} (${setupCode !== 0 ? `relay setup --site inside exited ${setupCode}` : (after.site?.detail ?? "the site was not asked")}): the worker runs without relay's memory until it is. Join with: ${CONTAINER_SITE_LOGIN_COMMAND}`;
+          log(`site: ${notJoined}`);
+        }
+      }
     }
     deps.sh(c.stop, { timeoutMs: 60_000 });
     // 6. the service that keeps the container running
@@ -1035,6 +1126,7 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
     log(`wrote ${service.path}`);
     loadService(service.load);
     console.log(`\n${CONTAINER_NAME} is running ${image} as worker ${workerName}.`);
+    if (notJoined) console.log(`\n${notJoined}`);
     printLogins("  ", after.doctor, "Log in inside:\n");
     console.log(`\nThe logins land in the ${CONTAINER_VOLUME} volume, never on this Mac's home. Check with: relay work container status; the worker's log: relay work container logs -f`);
   }
