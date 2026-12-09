@@ -78,7 +78,7 @@ describe("container plan (relay work --isolation container)", () => {
   });
   it("creates relay-work on the named volume with no host mounts, the runtime masks off, and the worker identity in the environment", () => {
     const p = containerPlan({ ...spec, args: ["--lanes", "claude,codex"], env: { RELAY_LANE_ALLOWED_DOMAINS: "pkg.example" } });
-    expect(p.build).toEqual(["/usr/local/bin/container", "build", "--tag", "relay-worker:0.1.0", "/Users/kyle/.harness/container"]);
+    expect(p.build).toEqual(["/usr/local/bin/container", "build", "--pull", "--no-cache", "--tag", "relay-worker:0.1.0", "/Users/kyle/.harness/container"]);
     expect(p.volumeCreate).toEqual(["/usr/local/bin/container", "volume", "create", CONTAINER_VOLUME]);
     expect(p.create.slice(0, 4)).toEqual(["/usr/local/bin/container", "create", "--name", CONTAINER_NAME]);
     expect(p.create).toContain(`${CONTAINER_VOLUME}:/home/relay`);
