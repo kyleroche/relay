@@ -3192,8 +3192,8 @@ packages:
     engines: {node: '>=22.22.0'}
     hasBin: true
 
-  node-forge@1.4.4:
-    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
+  node-forge@1.5.0:
+    resolution: {integrity: sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ==}
     engines: {node: '>= 6.13.0'}
 
   npm-run-path@4.0.1:
@@ -3909,7 +3909,7 @@ snapshots:
     dependencies:
       '@pondwader/socks5-server': 1.0.10
       commander: 12.1.0
-      node-forge: 1.4.4
+      node-forge: 1.5.0
       zod: 4.6.7
 
   '@electric-sql/pglite-pgvector@0.0.18(@electric-sql/pglite@0.5.17)':
@@ -6203,7 +6203,7 @@ snapshots:
       rou3: 1.0.0
       srvx: 1.0.8
 
-  node-forge@1.4.4: {}
+  node-forge@1.5.0: {}
 
   npm-run-path@4.0.1:
     dependencies:
