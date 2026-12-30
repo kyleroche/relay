@@ -128,6 +128,13 @@ browser remembers that.
 | `Shift` + `1` to `6` | Show that asset on the wall alone |
 | `?` | Show or hide the list of keys |
 
+**With a macro pad.** Bind each control to one of these keys in the pad's own software. Keys go to the window in
+front, so give relay a window of its own: install the site as an app (Safari: File, Add to Dock; Chrome: Install
+page as app) and open In hand in it; the installed app's icon also has In hand and Wall as shortcuts. Software
+that switches a pad's layer by the app in front can then be linked to that window, so the pad is relay's while it
+is in front. Bind a decision to a single key press: a macro that sends `A` twice, or `R` twice, makes every
+approval one press, which is what the second press is there to prevent.
+
 What a key can do is narrow on purpose:
 
 - **It moves the focus or clicks a button the page shows.** For a decision that is a button on the card with the
