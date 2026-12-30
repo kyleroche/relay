@@ -191,7 +191,12 @@ subscription, the board's and Vercel's (`BOARD_TOKEN`, `BOARD_URL`, `BOARD_PROFI
 
 **A worker's labels** say how it runs its lanes, and relay sets them itself: `sandbox:off` (started with
 `--no-sandbox`), and inside the container `isolation:container` with `sandbox:on` or `sandbox:container`.
-`relay work status` prints them.
+`relay work status` prints them. Two more say what the watch below needs to know. `off:<lane>=<why>`
+(`off:claude=not logged in`) is a lane this worker served the time before and has lost its login for: `relay work`
+writes it at its start for the Claude and Codex lanes, when the worker's own message on the board listed the lane
+(or listed it as off) until then. A machine that never served a lane gets no such label, whatever CLIs came with it.
+`oneshot` is on a worker started with `--once` or `--task`: it goes offline when it is done, and that is not a
+machine that is down.
 
 **Other lanes.** The four above are the built-in lanes, the only ones `relay work` runs. `any` is a task for
 whichever code lane (`claude`, `codex`, `grok`) is free. An app that wants to be a worker for a lane of its own
@@ -248,6 +253,33 @@ its message's `relay-worker@1` block with them:
 A machine that uses Claude Code but runs no worker contributes nothing: the reading only travels with a worker.
 `relay doctor` shows the file's values and age on the machine. The message is posted without sync, so it never
 reaches Slack or GitHub.
+
+### The watch on the fleet
+
+`relay status` prints how things stand: what waits for you, what is under way, what finished since you last ran it,
+and what is wrong with the workers. The last part is `fleetProblems` in `packages/core/src/board/standing.ts`, read
+from the board alone. The site's `/wall` and Workers pages and the `relay_standing` tool show the same list, and
+`relay work status` prints it as `watch:` lines under the workers (`docs/OFFICE.md`, "The watch on the workers").
+Each problem names the command that fixes it, and relay runs none of them:
+
+- no worker is online, or none has registered (then that is the one thing said, not each lane of the queue);
+- a worker is offline (a container worker's fix starts Apple's container services first); a `oneshot` worker that
+  finished is left out;
+- nobody serves a lane that some worker reports as `off:<lane>`;
+- queued tasks are on a lane no worker that is up serves;
+- a queued task has waited 30 minutes while a free worker serves its lane, which usually means that worker does not
+  take this owner's tasks (`board.from`);
+- a Claude plan window is above 90%;
+- a worker runs an older relay than the newest worker.
+
+The off label is written when a worker starts, so a login that runs out while it is up shows only when its tasks
+fail or at the next restart. A worker left with no lane at all does not start (a host worker exits, a container
+worker waits for a login) and shows as offline; `relay work status` on that machine says what is missing. A worker
+picks its lanes when it starts, so after a login on a machine, restart its worker (`relay work --install --yes`, or
+`relay work container update --yes` for the container tier) to have the lane served and the label gone.
+
+What a worker says of itself (its name, its version, why a lane is off) is taken from its message as written. In
+the summary each is one short quoted line, and a version that is not plain numbers is never "the newest".
 
 ### Retiring a worker
 

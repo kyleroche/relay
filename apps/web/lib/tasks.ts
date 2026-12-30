@@ -4,7 +4,7 @@
  * one of core's `RelayState` words (packages/core/src/board/mapping.ts). Pure, no I/O.
  */
 import type { board } from "@relay/core";
-import { HOLD, parseEvalHold, REPORT_REASON } from "@relay/core/board/mapping.ts";
+import { askOf, HOLD, parseEvalHold } from "@relay/core/board/mapping.ts";
 import type { StatusTone } from "@/components/ui/status-badge";
 import type { ReviewKind } from "./review.ts";
 import { SITE_URL } from "./site.ts";
@@ -114,9 +114,9 @@ export interface TaskDecisions {
  * plan whose tasks an approval opens, a report to read, or outputs attached to the thread.
  */
 export function reviewKind(t: Pick<Task, "pr" | "hold">): ReviewKind {
-  if (t.hold?.kind === HOLD.plan) return "plan";
-  if (t.pr) return "pr";
-  return t.hold?.kind === HOLD.review && t.hold.reason === REPORT_REASON ? "report" : "outputs";
+  // core's `askOf` is the one reading of a hold: the wall, `relay status` and this page name the same thing
+  const ask = askOf({ state: "review", hold: t.hold, pr: t.pr });
+  return ask === "plan" ? "plan" : ask === "merge" ? "pr" : ask === "read" ? "report" : "outputs";
 }
 
 /**
@@ -143,16 +143,6 @@ export function decisionsFor(t: Pick<Task, "state" | "hold">): TaskDecisions {
   const { state } = t;
   const finished = state === "done" || state === "closed";
   return { review: state === "review", release: state === "held", requeue: !finished && state !== "running" && !isOpenRequest(t), close: !finished };
-}
-
-/**
- * The profile a claim was made as (`relay-<worker>-<lane>` for a worker's lane): the part after `+` of an actor on
- * Vercel's board, the whole name of a local board's in-process client.
- */
-export function claimProfile(actor: string): string {
-  const plus = actor.lastIndexOf("+");
-  if (plus >= 0) return actor.slice(plus + 1);
-  return /^board:client:(.+)$/.exec(actor)?.[1] ?? actor;
 }
 
 /** The prompt to hand an agent that should drive the review from chat (DESIGN.md, item 7: self-serve first). */

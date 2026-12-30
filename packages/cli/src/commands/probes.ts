@@ -355,28 +355,43 @@ export function metersCheck(home: string, now: number = Date.now()): Check {
  * warn line and no lane). `gh` must be logged in for any lane (clones,
  * pushes, PRs and issue comments run as it).
  */
-export function lanesFromChecks(checks: Check[]): { lanes: string[]; reasons: string[] } {
+export interface DetectedLanes {
+  lanes: string[];
+  /** Why each lane that is not served is not, for the log. */
+  reasons: string[];
+  /** The lanes this machine is set up for and cannot serve: the CLI is installed and its login is gone. A worker advertises these (`board.offLabel`). */
+  off: Array<{ lane: string; why: string }>;
+}
+
+export function lanesFromChecks(checks: Check[]): DetectedLanes {
   const by = new Map(checks.map((c) => [c.name, c]));
   const reasons: string[] = [];
   const lanes: string[] = [];
+  const off: DetectedLanes["off"] = [];
   if (by.get("login:gh")?.status !== "ok") {
     reasons.push("gh is not logged in (run: gh auth login); no lane can push without it");
-    return { lanes, reasons };
+    return { lanes, reasons, off };
   }
   const fx = fxProviders(by.get("login:fx")?.detail ?? "");
   if (by.get("login:claude")?.status === "ok") lanes.push("claude");
-  else reasons.push("claude: not logged in");
+  else {
+    reasons.push("claude: not logged in");
+    if (by.get("login:claude")?.status === "fail") off.push({ lane: "claude", why: "not logged in" });
+  }
   if (by.get("login:codex")?.status === "ok" || fx.includes("codex")) lanes.push("codex");
-  else reasons.push("codex: no codex or fx login");
+  else {
+    reasons.push("codex: no codex or fx login");
+    if (by.get("login:codex")?.status === "fail") off.push({ lane: "codex", why: "not logged in" });
+  }
   if (by.get("cli:grok")?.status === "ok" || fx.includes("grok")) lanes.push("grok");
   else reasons.push("grok: no grok CLI or fx login");
   const nodes = by.get("nodes");
   if (nodes?.serves) lanes.push("nodes");
   else reasons.push(`nodes: ${nodes ? nodes.detail.split(";")[0] : "griptape-nodes not installed"}`);
-  return { lanes, reasons };
+  return { lanes, reasons, off };
 }
 
-export const detectLanes = async (): Promise<{ lanes: string[]; reasons: string[] }> => lanesFromChecks(await probeTools());
+export const detectLanes = async (): Promise<DetectedLanes> => lanesFromChecks(await probeTools());
 
 /**
  * The `mcp` line of `relay doctor`: which mode the installed MCP entry (`relay-mcp`, the stdio server the CLIs'

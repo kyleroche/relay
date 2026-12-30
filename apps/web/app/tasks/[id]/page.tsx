@@ -20,14 +20,14 @@ import { RelTime } from "@/components/ui/rel-time";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { boardProblem, siteBoard, siteReach, siteSettles, siteWorkers } from "@/lib/board";
-import { BUILTIN_LANES, workerOfClaim } from "@/lib/board-read";
+import { BUILTIN_LANES } from "@/lib/board-read";
 import { cloudProblem } from "@/lib/cloud/config";
 import { cloudView, type CloudView } from "@/lib/cloud/view";
 import { dataMode } from "@/lib/data";
 import { fmtCost, fmtDuration, fmtInt, fmtTokens } from "@/lib/format";
 import { projectProfile, type ProfileRead } from "@/lib/profile";
 import { requireSession } from "@/lib/session";
-import { claimProfile, decisionsFor, evalWait, isOpenRequest, planOpened, reviewKind, taskPagePath } from "@/lib/tasks";
+import { decisionsFor, evalWait, isOpenRequest, planOpened, reviewKind, taskPagePath } from "@/lib/tasks";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -103,7 +103,7 @@ export default async function TaskPage({ params }: Props) {
   const can = decisionsFor(t);
   const request = isOpenRequest(t);
   const waits = evalWait(t);
-  const worker = workerOfClaim(l.workers, t.claim);
+  const worker = board.workerOfClaim(l.workers, t.claim);
   const servedLanes = board.servedLanes(l.workers);
   const replies = thread.replies.filter((m) => !m.deleted);
   const outputs = replies.flatMap((m) => board.blocksOf<board.AssetBlock>(m, board.ASSET_SCHEMA).map((a) => ({ ...a, name: m.attachments.find((f) => f.id === a.attachment)?.name ?? `${a.node}.${a.parameter}`, at: m.createdAt })));
@@ -309,7 +309,7 @@ export default async function TaskPage({ params }: Props) {
                 {t.claim ? (
                   <>
                     <Link href="/workers" className="hover:text-primary" title={t.claim.actor}>
-                      {worker?.name ?? claimProfile(t.claim.actor)}
+                      {worker?.name ?? board.claimProfile(t.claim.actor)}
                     </Link>{" "}
                     <span className="text-muted-foreground">
                       until <RelTime iso={t.claim.until} now={now} />

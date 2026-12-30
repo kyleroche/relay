@@ -13,7 +13,7 @@
  *
  * Codex and Grok publish no meter; their entries stay `none` with a note that says so, so the usage page can say it.
  */
-import { METERS_MAX_AGE_MS, type MeterReading, type MeterWindow } from "@relay/core";
+import { freshestReadings, type MeterReading, type MeterWindow } from "@relay/core";
 import { fmtAgo, fmtUntil } from "./format.ts";
 import type { PlanMeter, Subscription } from "./types.ts";
 
@@ -66,21 +66,6 @@ export function parseOverride(raw: string | undefined, now: number): Map<string,
     /* a malformed override is no override */
   }
   return out;
-}
-
-/** The freshest reading per window across the workers that are not offline, no older than `maxAgeMs`. */
-export function freshestReadings(workers: MeterWorker[], now: number, maxAgeMs: number = METERS_MAX_AGE_MS): Map<MeterWindow, { reading: MeterReading; worker: string }> {
-  const best = new Map<MeterWindow, { reading: MeterReading; worker: string }>();
-  for (const w of workers) {
-    if (w.state === "offline") continue;
-    for (const r of w.meters ?? []) {
-      const t = Date.parse(r.captured_at);
-      if (Number.isNaN(t) || now - t > maxAgeMs || t > now + 60_000) continue;
-      const cur = best.get(r.window);
-      if (!cur || Date.parse(cur.reading.captured_at) < t) best.set(r.window, { reading: r, worker: w.name });
-    }
-  }
-  return best;
 }
 
 export interface ComposeInput {

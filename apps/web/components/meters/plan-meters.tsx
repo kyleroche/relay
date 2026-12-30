@@ -4,17 +4,9 @@ import { Gauge, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { fmtAgo } from "@/lib/format";
+import { fmtAgo, meterTone } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { PlanMeter } from "@/lib/types";
-
-/** amber above 70, red above 90. */
-export function meterTone(pct: number | null): "ok" | "warn" | "bad" | "unknown" {
-  if (pct == null) return "unknown";
-  if (pct > 90) return "bad";
-  if (pct > 70) return "warn";
-  return "ok";
-}
 
 const fill: Record<ReturnType<typeof meterTone>, string> = {
   ok: "bg-primary",

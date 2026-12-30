@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { board } from "@relay/core";
 import { siteBoard, siteReach, siteSettles } from "../lib/board.ts";
-import { fleet, openTasks, planMeters, recentTasks, waitingOnYou, workerOfClaim } from "../lib/board-read.ts";
+import { fleet, openTasks, planMeters, recentTasks, waitingOnYou } from "../lib/board-read.ts";
 import { projectProfile } from "../lib/profile.ts";
 import { COLUMNS, columnOf, decisionsFor, evalWait, reviewKind, type RelayState } from "../lib/tasks.ts";
 
@@ -109,7 +109,7 @@ describe("the demo board", () => {
     expect(workers.find((w) => w.name === "loft")!.current.map((t) => t.step)).toEqual(["eval"]);
     expect(board.servedLanes(workers)).toEqual(["claude", "codex", "grok", "nodes"]);
     const running = (await openTasks()).filter((t) => t.state === "running");
-    expect(running.map((t) => workerOfClaim(workers, t.claim)?.name).sort()).toEqual(["loft", "studio"]);
+    expect(running.map((t) => board.workerOfClaim(workers, t.claim)?.name).sort()).toEqual(["loft", "studio"]);
 
     const meters = await planMeters();
     expect(meters.slice(0, 2).map((m) => [m.id, m.source, m.percentUsed, m.worker])).toEqual([["max-5h", "demo", 38, "studio"], ["max-week", "demo", 61, "studio"]]);

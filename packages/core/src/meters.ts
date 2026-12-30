@@ -114,3 +114,18 @@ export function sanitizeMeters(input: unknown): MeterReading[] | undefined {
 export function fmtMeterReadings(readings: MeterReading[]): string {
   return readings.map((r) => `${r.window} ${r.used_percentage}%`).join(", ");
 }
+
+/** The freshest reading per window across the workers that are not offline, no older than `maxAgeMs`. */
+export function freshestReadings(workers: ReadonlyArray<{ name: string; state: "online" | "idle" | "offline"; meters: MeterReading[] }>, now: number, maxAgeMs: number = METERS_MAX_AGE_MS): Map<MeterWindow, { reading: MeterReading; worker: string }> {
+  const best = new Map<MeterWindow, { reading: MeterReading; worker: string }>();
+  for (const w of workers) {
+    if (w.state === "offline") continue;
+    for (const r of w.meters ?? []) {
+      const t = Date.parse(r.captured_at);
+      if (Number.isNaN(t) || now - t > maxAgeMs || t > now + 60_000) continue;
+      const cur = best.get(r.window);
+      if (!cur || Date.parse(cur.reading.captured_at) < t) best.set(r.window, { reading: r, worker: w.name });
+    }
+  }
+  return best;
+}

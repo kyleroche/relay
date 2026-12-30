@@ -55,7 +55,7 @@ describe("runWorker --once", () => {
     expect((await getTask(b, grok.id)).task.state).toBe("queued");
     expect((await getTask(b, nodes.id)).task.state).toBe("queued");
     const [w] = await listWorkers(b);
-    expect(w).toMatchObject({ name: "mini", host: "mini.local", lanes: ["claude", "codex"], labels: [], version: "0.5.0", state: "offline", retired: false, running: 0, by: "client" });
+    expect(w).toMatchObject({ name: "mini", host: "mini.local", lanes: ["claude", "codex"], labels: ["oneshot"], version: "0.5.0", state: "offline", retired: false, running: 0, by: "client" });
     expect(r.thread).toBe(w!.id);
   });
 
@@ -148,8 +148,8 @@ describe("the workers on a board", () => {
     await runWorker({ ...a.opts, name: "kyrobook-container", host: "kyrobook", lanes: ["claude", "resolve"], labels: [] });
     const ws = await listWorkers(b);
     expect(ws.map((w) => [w.name, w.lanes, w.labels])).toEqual([
-      ["kyrobook-container", ["claude", "resolve"], []],
-      ["mini", ["claude", "codex"], ["gpu", "sandbox:on"]],
+      ["kyrobook-container", ["claude", "resolve"], ["oneshot"]],
+      ["mini", ["claude", "codex"], ["gpu", "sandbox:on", "oneshot"]],
     ]);
     // both stopped cleanly, so neither would pick a task up now
     expect(servedLanes(ws)).toEqual([]);

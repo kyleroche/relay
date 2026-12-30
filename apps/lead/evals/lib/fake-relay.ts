@@ -129,6 +129,37 @@ export async function startFakeRelay(): Promise<FakeRelay> {
       const rows = [...tasks.values()].filter((t) => (!project || t.project === project) && (state === "all" ? true : !state || state === "open" ? open(t) : t.state === state));
       return json({ tasks: rows.map(view), count: rows.length });
     });
+    tool("relay_standing", "How things stand: what waits for a person and what each task asks, what is under way, what finished, and what is wrong with the workers.", { since_hours: z.number().min(1).max(336).optional() }, () => {
+      const ASK: Partial<Record<FakeTask["state"], string>> = { held: "release", review: "merge", failed: "requeue" };
+      const row = (t: FakeTask) => ({ id: t.task_id, title: t.title, project: t.project, lane: t.lane, state: t.state, pr_url: t.pr_url ?? null, reason: t.reason ?? null });
+      const all = [...tasks.values()];
+      const needs_you = all.filter((t) => ASK[t.state]).map((t) => ({ ...row(t), ask: t.plan && t.state === "review" ? "plan" : ASK[t.state] }));
+      const under_way = all.filter((t) => t.state === "running").map(row);
+      const finished = all.filter((t) => t.state === "done" || t.state === "closed").map(row);
+      const queued = all.filter((t) => t.state === "queued" || t.state === "waiting").length;
+      // the shape of relay's answer, with the asks a seeded task can have; `text` is the same as plain lines
+      const text = [
+        needs_you.length ? `${needs_you.length} task(s) wait for you:` : "Nothing waits for you.",
+        ...needs_you.map((t) => `  ${t.ask}: "${t.title}" (${t.id}; ${t.project})${t.pr_url ? ` ${t.pr_url}` : ""}`),
+        under_way.length ? `${under_way.length} task(s) under way:` : "Nothing is running.",
+        ...under_way.map((t) => `  "${t.title}" (${t.id}; ${t.project})`),
+        "Workers: 1 online.",
+      ].join("\n");
+      const now = new Date();
+      return json({
+        counts: { needs_you: needs_you.length, under_way: under_way.length, queued, finished: finished.length, problems: 0 },
+        at: now.toISOString(),
+        since: new Date(now.getTime() - 24 * 3_600_000).toISOString(),
+        needs_you,
+        under_way,
+        queued,
+        finished,
+        problems: [],
+        workers: { online: 1, idle: 0, offline: 0 },
+        meters: [],
+        text,
+      });
+    });
     tool("relay_task_requeue", "Put a failed, held or blocked task back in the queue, optionally on another lane or model.", { id: z.string().min(1), lane: LANE.optional(), model: z.string().min(1).max(100).optional() }, ({ id, lane, model }) => {
       const t = tasks.get(id);
       if (!t) return fail(`relay: No task ${id}`);

@@ -7,6 +7,7 @@ export const relay = {
   create: qualified("relay_task_create"),
   get: qualified("relay_task_get"),
   list: qualified("relay_task_list"),
+  standing: qualified("relay_standing"),
   requeue: qualified("relay_task_requeue"),
   requestChanges: qualified("relay_task_request_changes"),
   recall: qualified("relay_recall"),

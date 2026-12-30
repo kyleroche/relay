@@ -143,6 +143,19 @@ before anything merges. People manage the queues, so a machine settles any task,
 with a person's login (development, a local board) manages them too. `siteReach` in `apps/web/lib/board.ts` asks
 the board once per instance which of the two it is and logs the answer.
 
+**How things stand.** `board.standing` (`packages/core/src/board/standing.ts`) is one pure summary of the open
+tasks, the newest activity and the workers: what waits for a person and what each task asks, what is under way, what
+finished since a given time, and what is wrong with the fleet (`fleetProblems`: no worker online, a worker offline, a
+lane a worker lost its login for, tasks on a lane nobody serves, a task a free worker has not taken, a plan window
+above 90%, a worker on an older relay), each problem with the command that fixes it. Three surfaces show it
+through one reader (`readStanding`), each over its own span of "finished since": the site's `/wall`, `relay status`,
+and the `relay_standing` tool. It decides nothing and writes nothing. The board keeps no time for a change of state,
+so relay leaves one line in a task's thread when it completes or closes it (`Done: …`, `Closed: …`); that line is
+what puts a task that just finished at the top of History and tells the summary when it finished. The
+wall also has a stage (`packages/core/src/assets/stage.ts`, one row of the settings table): the IDs of up to four
+assets shown in place of the status, put up from an asset's page or with `relay_wall_show`, ended after 4 hours
+(`docs/OFFICE.md`).
+
 **What it reads.** Open tasks with `listTasks` (the board's working columns, `relay_task_list`,
 `GET /api/v1/tasks`), oldest first as a queue is worked. Finished tasks and History with `recentTasks`, newest
 first by latest activity: one project pages back through everything, and across projects it is the newest page

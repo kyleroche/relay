@@ -191,6 +191,16 @@ export function mayIn(can: Record<string, readonly string[]> | undefined, channe
   return decides !== undefined && can![decides]!.includes(permission);
 }
 
+/**
+ * The profile a claim was made as (`relay-<worker>-<lane>` for a worker's lane): the part after `+` of an actor on
+ * Vercel's board, the whole name of a local board's in-process client.
+ */
+export function claimProfile(actor: string): string {
+  const plus = actor.lastIndexOf("+");
+  if (plus >= 0) return actor.slice(plus + 1);
+  return /^board:client:(.+)$/.exec(actor)?.[1] ?? actor;
+}
+
 /** The profile a worker writes as on a lane: `relay-<worker>-<lane>`, within the board's 32 characters (letters, digits, hyphens, a letter first). */
 export function workerProfile(worker: string, lane: string): string {
   const clean = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -207,4 +217,30 @@ export function relayLabels(m: Pick<MessageView, "labels">): Record<string, stri
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(m.labels ?? {})) if (!k.startsWith("board.")) out[k] = v;
   return out;
+}
+
+/** What a task that waits for a person asks of them, as the commands name it. */
+export type Ask = "accept" | "release" | "merge" | "plan" | "read" | "outputs" | "requeue";
+
+/** The words for an ask, as a verb in front of the task's title. */
+export const ASK_VERB: Record<Ask, string> = {
+  accept: "Accept the request",
+  release: "Release from the gate",
+  merge: "Review and merge",
+  plan: "Approve the plan",
+  read: "Read the report",
+  outputs: "Approve the outputs",
+  requeue: "Requeue or close",
+};
+
+/** What a held, failed or reviewable task asks of a person; undefined for a task that asks nothing. */
+export function askOf(t: { state: RelayState; hold: { kind: string; reason: string } | null; pr: unknown }): Ask | undefined {
+  if (t.state === "failed") return "requeue";
+  if (t.state === "held") return t.hold?.kind === HOLD.request ? "accept" : "release";
+  // held for anything but a step that is looking at it (a question, an edit the board stopped on): nothing moves it but a person
+  if (t.state === "blocked") return t.hold?.kind === HOLD.eval ? undefined : "requeue";
+  if (t.state !== "review") return undefined;
+  if (t.hold?.kind === HOLD.plan) return "plan";
+  if (t.pr) return "merge";
+  return t.hold?.kind === HOLD.review && t.hold.reason === REPORT_REASON ? "read" : "outputs";
 }

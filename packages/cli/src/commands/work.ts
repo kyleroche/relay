@@ -33,7 +33,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { CONTAINER_CPUS, CONTAINER_CREDENTIALS, CONTAINER_HOME, CONTAINER_IMAGE, CONTAINER_LOGIN_COMMAND, CONTAINER_LOGIN_COMMAND_WHY, CONTAINER_MEMORY, CONTAINER_NAME, CONTAINER_PASSTHROUGH_ENV, CONTAINER_RELAY_HOME, CONTAINER_SANDBOX_LABEL, CONTAINER_VOLUME, CONTAINER_WORKER_HOST_ENV, CONTAINER_WORKER_NAME_ENV, containerLoginSteps, containerPlan, containerSettingsFrom, containerStateFrom, containerWorkerName, imageStatus, isLoginProvider, lanesFromDoctorOutput, loginDonePage, loginStatesFromDoctorOutput, manualLoginSteps, parseLoginCallback, parseLoginUrl, replayUrl, tokenNameFromDoctorOutput, board, IDLE_WAIT_MS, ISOLATION_LABEL, ISOLATIONS, laneRunner, loadConfig, LOGIN_CALLBACK_PORTS, WORKER_LANES, LOGIN_PROVIDERS, LOGIN_TIMEOUT_MS, NO_SANDBOX_LABEL, readSiteConfig, relayHome, runtimePaths, runWorker, stableNodePath, SANDBOX_ON_LABEL, serviceFileShape, servicePlan, vercelSecrets, type BriefSource, type ContainerPlan, type Isolation, type LoginProvider, type LoginRedirect } from "@relay/core";
 import { log, onPath, openReady } from "./_common.ts";
-import { bwrapProbe, containerReport, detectLanes, inContainer, type ContainerReport } from "./probes.ts";
+import { bwrapProbe, containerReport, detectLanes, inContainer, type ContainerReport, type DetectedLanes } from "./probes.ts";
 
 interface WorkOptions {
   once?: boolean;
@@ -229,10 +229,10 @@ const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
  * Inside the container the process must stay up for `container exec` to reach it, so instead of exiting on "no
  * lanes" the worker waits for the board (a Vercel login inside) and the vendor logins, re-probing every 30 s.
  */
-async function waitForReadiness(out: (m: string) => void, forced: string[] | undefined, signal: AbortSignal): Promise<string[]> {
+async function waitForReadiness(out: (m: string) => void, forced: string[] | undefined, signal: AbortSignal): Promise<Pick<DetectedLanes, "lanes" | "off">> {
   let said = "";
   for (;;) {
-    const d = forced ? { lanes: forced, reasons: [] as string[] } : await detectLanes();
+    const d: DetectedLanes = forced ? { lanes: forced, reasons: [], off: [] } : await detectLanes();
     const missing: string[] = [];
     const unreachable = await openWorkBoard().then(
       () => undefined,
@@ -240,12 +240,12 @@ async function waitForReadiness(out: (m: string) => void, forced: string[] | und
     );
     if (unreachable) missing.push(`no board yet (${unreachable}): log in from the Mac with: relay work container login vercel`);
     if (!d.lanes.length) missing.push(`no lanes yet: ${d.reasons.join("; ")}; log in from the Mac with: ${CONTAINER_LOGIN_COMMAND}`);
-    if (!missing.length) return d.lanes;
+    if (!missing.length) return d;
     const msg = `waiting: ${missing.join(" | ")}`;
     if (msg !== said) out(msg);
     said = msg;
     await sleep(30_000, signal);
-    if (signal.aborted) return [];
+    if (signal.aborted) return { lanes: [], off: [] };
   }
 }
 
@@ -305,13 +305,18 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       let serving = lanes;
+      // a lane this machine is set up for and cannot serve (its login is gone): said on the board, where the site's watch reads it
+      let off: DetectedLanes["off"] = [];
       if (inside) {
         // the container's process must stay alive for `container exec`; wait for the board and the logins instead of exiting
-        serving = await waitForReadiness(out, lanes, ac.signal);
+        const ready = await waitForReadiness(out, lanes, ac.signal);
         if (ac.signal.aborted) return;
+        serving = ready.lanes;
+        off = ready.off;
       } else if (!serving) {
         const d = await detectLanes();
         serving = d.lanes;
+        off = d.off;
         if (!serving.length) throw new Error(`no lanes to serve: ${d.reasons.join("; ")}. Log in, or force with --lanes.`);
         if (d.reasons.length) out(`not serving: ${d.reasons.join("; ")}`);
       }
@@ -338,6 +343,12 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       // nested sandbox) or a paid run's microVM is the boundary and holds nothing but what was put in it
       const commandSandbox = inside ? sandbox : !gateway;
       const { session, where } = await openWorkBoard();
+      // a lane this worker served until now and has lost its login for: said on the board, where the watch reads it
+      const before = off.length ? (await board.listWorkers(session.board).catch(() => [])).find((w) => w.name === name) : undefined;
+      for (const lost of board.lanesLost(off, before)) {
+        labels.push(board.offLabel(lost.lane, lost.why));
+        out(`no longer serving ${lost.lane} (${lost.why}): log in and restart this worker`);
+      }
       out(`relay work ${version}: ${name} serving ${serving.join(", ")} from ${where}; jobs=${jobs}, ${o.once ? "once" : `waiting on the board, looking again every ${Math.round(IDLE_WAIT_MS / 60_000)}m`}, sandbox ${sandbox ? "on" : inside ? "container" : "OFF"}, log ${workLogPath()}`);
       try {
         const r = await runWorker({
@@ -378,18 +389,24 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
       const mode = shape?.mode ?? "host";
       const container = deps.platform === "darwin" && !inContainer() && deps.onPath("container") ? await containerReport({ withDoctor: false }) : undefined;
       let workers: board.WorkerView[] = [];
+      let problems: board.FleetProblem[] = [];
       let where = "the board";
       let error: string | undefined;
       try {
         const opened = await openWorkBoard();
         where = opened.where;
         workers = await board.listWorkers(opened.session.board);
+        // what is wrong with the fleet, each with its fix: the same list `relay status` and the site's wall show
+        problems = await board.readStanding(opened.session.board, { workers }).then(
+          (s) => s.problems,
+          () => [],
+        );
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);
       }
       const logTail = existsSync(p.logPath) ? readFileSync(p.logPath, "utf8").trimEnd().split("\n").slice(-10) : [];
       if (o.json) {
-        console.log(JSON.stringify({ service: { path: p.path, installed, loaded, mode }, container: container?.container ?? null, containerServices: container ? (container.serviceRunning ? "running" : "down") : null, where, workers, error: error ?? null, log: logTail }, null, 2));
+        console.log(JSON.stringify({ service: { path: p.path, installed, loaded, mode }, container: container?.container ?? null, containerServices: container ? (container.serviceRunning ? "running" : "down") : null, where, workers, problems, error: error ?? null, log: logTail }, null, 2));
         return;
       }
       console.log(`service:  ${installed ? (loaded ? "installed and loaded" : "installed, not loaded") : "not installed"}${installed ? ` (${mode} mode)` : ""} (${p.path})`);
@@ -403,6 +420,10 @@ export function registerWork(program: Command, version: string, deps: WorkDeps =
         for (const w of workers) console.log(`  ${fmtWorker(w, now)}`);
         const retired = workers.filter((w) => w.retired);
         if (retired.length) console.log(`  retired: offline for more than 7 days (${retired.map((w) => w.name).join(", ")}); relay work forget <name> hides one, and it comes back if that machine runs relay work again`);
+      }
+      if (problems.length) {
+        console.log("watch:");
+        for (const pr of problems) console.log(`  ${pr.severity === "bad" ? "problem" : "watch"}: ${pr.summary} Fix: ${pr.fix}`);
       }
       if (logTail.length) {
         console.log(`log:      ${p.logPath}`);

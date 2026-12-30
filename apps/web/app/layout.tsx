@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
 import { ThemeProvider } from "next-themes";
+import { Chrome } from "@/components/shell/chrome";
 import { SiteFooter } from "@/components/shell/site-footer";
 import { SiteHeader } from "@/components/shell/site-header";
 import { TimezoneSync } from "@/components/shell/tz-sync";
@@ -53,9 +54,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body className="min-h-dvh flex flex-col">
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           <TooltipProvider delayDuration={200}>
-            <SiteHeader />
-            <main className="mx-auto w-full max-w-6xl flex-1 px-4">{children}</main>
-            <SiteFooter />
+            <Chrome header={<SiteHeader />} footer={<SiteFooter />}>
+              {children}
+            </Chrome>
           </TooltipProvider>
         </ThemeProvider>
         <TimezoneSync current={tz} />

@@ -550,7 +550,8 @@ describe("recentTasks", () => {
     expect(finished.tasks.map((t) => [t.title, t.state])).toEqual([["task 4", "closed"], ["task 3", "done"], ["task 2", "done"], ["task 1", "done"]]);
     expect((await recentTasks(b, { states: ["held"] })).tasks.map((t) => t.title)).toEqual(["task 5"]);
     expect((await recentTasks(b, { states: ["review"] })).tasks).toEqual([]);
-    expect((await recentTasks(b, { limit: 2 })).tasks.map((t) => t.title)).toEqual(["task 5", "task 4"]);
+    // closing a task leaves a line in its thread, so the task that was just closed is the newest activity
+    expect((await recentTasks(b, { limit: 2 })).tasks.map((t) => t.title)).toEqual(["task 4", "task 5"]);
 
     const first = await recentTasks(b, { project: "alpha", limit: 2 });
     expect(first.tasks.map((t) => t.title)).toEqual(["task 5", "task 3"]);

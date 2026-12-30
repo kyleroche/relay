@@ -44,7 +44,7 @@ The token needs these scopes and no others:
 tasks:read,tasks:write,memory:read,feed:read,events:write
 ```
 
-One for each tool on its list: `tasks:read` reads tasks, `tasks:write` opens one, sends one in review back with a note and requeues one, `memory:read` reads decisions, preferences, briefs and a project's record, `feed:read` reads a project with its recent events, `events:write` logs its own `external.lead.*` rows.
+One for each tool on its list: `tasks:read` reads tasks and how things stand (`relay_standing`, its answer to "where are we"), `tasks:write` opens one, sends one in review back with a note and requeues one, `memory:read` reads decisions, preferences, briefs and a project's record, `feed:read` reads a project with its recent events, `events:write` logs its own `external.lead.*` rows.
 
 Mint it one of two ways, then set it as `RELAY_TOKEN`:
 

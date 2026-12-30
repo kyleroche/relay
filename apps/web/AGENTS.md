@@ -24,6 +24,14 @@ relay's tasks and workers live on the team's Vercel Board (`docs/WORKERS.md`, "T
 
 Tests run these on an in-memory board (`board.memoryBoard()`) and an in-memory PGlite; nothing needs a network.
 
+## The wall: how things stand, and a stage
+
+`/wall` is a page for a screen across the room (`docs/OFFICE.md`, `DESIGN.md` "Wall"). `lib/wall.ts` is its data: `siteStanding` calls core's one reader, `board.readStanding` (the one behind `relay status` and `relay_standing`), with the workers the site already keeps, at most once every 20 seconds per instance, and `wallView` adds the header's plan meters, the count of assets that wait for a review and the stage. Do not compute "what waits for you" a second way for this page; change `packages/core/src/board/standing.ts` (`reviewKind` in `lib/tasks.ts` reads a hold through core's `askOf` for the same reason). The Workers page shows the summary's `problems`.
+
+The stage is one row of the settings table (`wall.stage`, core's `assets/stage.ts`): asset IDs, who put them up, one line of note, ended after 4 hours. It is written by the server actions in `app/wall/actions.ts` (the buttons on an asset's page, as the signed-in person) and by the MCP tool `relay_wall_show` (as the token's actor, under `assets:write`, and for an `html` or `pdf` asset only once it is approved). Each change is a `wall.shown` or `wall.cleared` feed row. It holds IDs only; the wall signs view URLs when it draws, as an asset's own page does. In mock mode the stage is kept in the in-memory database and checked against the demo library.
+
+`/wall` and `/api/wall` need a session (`lib/access.ts`). The page renders outside the site's header and footer: `components/shell/chrome.tsx` lists the bare paths (the root layout still builds the header on the server for it; moving every page into a route group to avoid that was not worth the churn). The poller compares the stored stage's time (`wallView().stageAt`, the value `/api/wall` answers), not the stage as drawn, so a stage whose assets are gone does not make the page refresh in a loop. Nothing on it is a link or a button, on purpose: a decision that merges code or accepts a request is made on the task's page by the person signed in there.
+
 ## A paid sandbox run, only after a person approves the spend
 
 The owner's rule: nothing spends money without the owner saying yes first, and waiting for one of their own machines is the default and needs no action. The decisions are pure and in core (`packages/core/src/cloud/`: `cloudOffer`, `estimateUsd`, `defaultCap`, `cloudRunPlan`, `cloudStart`); the site computes, asks, and turns a plan into SDK calls:
@@ -35,3 +43,11 @@ The owner's rule: nothing spends money without the owner saying yes first, and w
 - `lib/cloud/launch.ts`: a plan to `@vercel/sandbox` calls (`Sandbox.create`, `runCommand`, `stop`). The three credentials (the board as this deployment under the worker's profile, from `board.sandboxPolicy`; an installation token of the site's GitHub App for the one repository; the gateway's key) are in the network policy's `transform` rules, which the sandbox's firewall applies; the environment inside holds placeholders, and `launch` refuses to start if a credential would be readable there, if GitHub's token may do more than the plan's `githubPermissions`, or if the board's policy is not the plan's queue and profile. The policy is deny-by-default: the board, the gateway's coding endpoint, GitHub, the npm registry and the hosts of the capability sets granted to the task. `githubRules` holds GitHub to the one repository: git's three endpoints on `github.com`, and `GET /`, `POST /graphql` and reads under `/repos/<repo>` on the API, with the REST merge, ref and branch-protection paths refused by name and everything else answered 403. Not readable is not unusable: the lane runs unsandboxed in there, so these rules are the list of what a fooled lane can do (`docs/SECURITY.md`, "What a paid run's lane can reach"), and `test/cloud-launch.test.ts` tests them as that.
 
 No test creates a sandbox or calls the gateway: `test/cloud-launch.test.ts` and `test/cloud-pool.test.ts` pass their own `create`, credentials and launcher. Do the same in anything you add; a real start costs money.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

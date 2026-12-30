@@ -4,6 +4,7 @@ export * from "./mapping.ts";
 export * from "./schemas.ts";
 export * from "./tasks.ts";
 export * from "./workers.ts";
+export * from "./standing.ts";
 export { CODE_LANES, isCodeLane, laneUnservedProblem } from "../tasks/lanes.ts";
 export * from "./site.ts";
 export * from "./local.ts";

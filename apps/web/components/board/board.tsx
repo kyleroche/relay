@@ -10,9 +10,9 @@ import { SettleElsewhere } from "@/components/tasks/settle-elsewhere";
 import { Pill } from "@/components/ui/pill";
 import { RelTime } from "@/components/ui/rel-time";
 import { siteSettles, type SiteReach } from "@/lib/board";
-import { BUILTIN_LANES, workerOfClaim } from "@/lib/board-read";
+import { BUILTIN_LANES } from "@/lib/board-read";
 import type { CloudView } from "@/lib/cloud/view";
-import { claimProfile, COLUMNS, columnOf, decisionsFor, evalWait, isOpenRequest, reviewKind, taskPagePath, TONE_TEXT } from "@/lib/tasks";
+import { COLUMNS, columnOf, decisionsFor, evalWait, isOpenRequest, reviewKind, taskPagePath, TONE_TEXT } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 
 /**
@@ -74,7 +74,7 @@ function Why({ t }: { t: Task }) {
 
 function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: Task; now: number; workers: readonly board.WorkerView[]; canWrite: boolean; settles: boolean; servedLanes: readonly string[]; cloud?: CloudView }) {
   const can = decisionsFor(t);
-  const worker = workerOfClaim(workers, t.claim);
+  const worker = board.workerOfClaim(workers, t.claim);
   return (
     <li className="rounded-md border bg-card p-3 text-sm">
       <Link href={taskPagePath(t.id)} className="line-clamp-2 font-medium leading-snug hover:text-primary">
@@ -97,7 +97,7 @@ function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: T
         <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground" title={worker ? `${worker.name}: ${worker.state}` : t.claim.actor}>
           <Cpu className="size-3" aria-hidden="true" />
           <Link href="/workers" className="hover:text-foreground">
-            {worker?.name ?? claimProfile(t.claim.actor)}
+            {worker?.name ?? board.claimProfile(t.claim.actor)}
           </Link>
           {worker && worker.state !== "online" && <span className="text-warn">{worker.state}</span>}
         </p>

@@ -418,12 +418,19 @@ export interface RecentTasksOptions {
   before?: string;
 }
 
+/** A task with when its thread last moved: its newest reply, or the task's own message when it has none. */
+export interface TaskActivity {
+  task: BoardTask;
+  at: string;
+}
+
 /**
- * Tasks by latest activity, newest first: what a person reads, where `listTasks` is the order a queue is worked in.
- * The board reads threads by activity one channel at a time, so one project pages back through everything with
- * `older`, and without a project this is the newest `limit` across all of them and `older` is null.
+ * Tasks by latest activity, newest first, each with when that was: what a person reads, where `listTasks` is the
+ * order a queue is worked in. The board reads threads by activity one channel at a time, so one project pages back
+ * through everything with `older`, and without a project this is the newest `limit` across all of them and `older`
+ * is null.
  */
-export async function recentTasks(board: Board, opts: RecentTasksOptions = {}): Promise<{ tasks: BoardTask[]; older: string | null }> {
+export async function recentActivity(board: Board, opts: RecentTasksOptions = {}): Promise<{ rows: TaskActivity[]; older: string | null }> {
   const limit = Math.min(Math.max(1, opts.limit ?? 50), 500);
   const states = opts.states?.length ? new Set(opts.states) : undefined;
   // review, held and blocked share one board state, so the board narrows and relay's own state decides
@@ -438,16 +445,19 @@ export async function recentTasks(board: Board, opts: RecentTasksOptions = {}): 
     return { rows, older: page.older ?? null };
   };
   try {
-    if (opts.project) {
-      const page = await read(workChannel(opts.project), opts.before);
-      return { tasks: page.rows.map((r) => r.task), older: page.older };
-    }
+    if (opts.project) return await read(workChannel(opts.project), opts.before);
     const queues = (await board.channels({ prefix: WORK_SUBTREE, limit: 500 })).channels.map((c) => c.path).filter((path) => projectOfChannel(path));
     const rows = (await Promise.all(queues.map((channel) => read(channel)))).flatMap((p) => p.rows);
-    return { tasks: rows.sort((a, z) => z.at.localeCompare(a.at)).slice(0, limit).map((r) => r.task), older: null };
+    return { rows: rows.sort((a, z) => z.at.localeCompare(a.at)).slice(0, limit), older: null };
   } catch (e) {
     throw asTaskError(e);
   }
+}
+
+/** `recentActivity` without the times: the site's Done column and History. */
+export async function recentTasks(board: Board, opts: RecentTasksOptions = {}): Promise<{ tasks: BoardTask[]; older: string | null }> {
+  const page = await recentActivity(board, opts);
+  return { tasks: page.rows.map((r) => r.task), older: page.older };
 }
 
 const describeGitHub = (e: unknown): string => (e instanceof GitHubError ? e.message : e instanceof Error ? e.message : String(e));
@@ -472,10 +482,21 @@ export async function takeHeld(board: Board, id: string): Promise<ClaimedTask> {
 /** Finish a held task as its pull request (or its outputs) was accepted. */
 export async function settleTask(board: Board, id: string, result: string): Promise<BoardTask> {
   try {
-    return toTask(await (await takeHeld(board, id)).complete(result.slice(0, 900)));
+    const done = toTask(await (await takeHeld(board, id)).complete(result.slice(0, 900)));
+    await finishLine(board, id, `Done: ${result}`);
+    return done;
   } catch (e) {
     throw asTaskError(e);
   }
+}
+
+/**
+ * One line in a task's thread saying that it finished. The board keeps no time for a change of state, and threads are
+ * read by their latest message, so this line is what puts a task that just finished at the top of History and tells
+ * `standing` when it finished. Best effort: the task is finished whether or not the line lands.
+ */
+async function finishLine(board: Board, id: string, text: string): Promise<void> {
+  await board.reply(id, { text: prose(text.slice(0, 900)), labels: { [LABEL.relay]: RELAY_MESSAGE.log }, noSync: true }).catch(() => undefined);
 }
 
 /** Hold a held task again for another reason, with its lane back on so a worker can take it when that hold lifts. */
@@ -869,6 +890,7 @@ export async function closeTask(board: Board, github: GitHubClient | undefined, 
   let toReview: string | null = null;
   try {
     canceled = toTask(await asOwner(board).tasks.cancel(id, reason || "closed without a merge"));
+    await finishLine(opts.own ?? board, id, `Closed: ${reason || "closed without a merge"}`);
     for (const other of task.project ? await listTasks(board, { project: task.project }) : []) {
       if (other.evaluates !== id) continue;
       // a step's task a worker opened is its owner's to call off: left as it is, its run finds this one closed and ends without a model call
