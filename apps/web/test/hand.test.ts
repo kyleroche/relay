@@ -17,11 +17,15 @@ const reset = () => {
   globalThis.__relayMemoryDb = undefined;
 };
 
-beforeAll(() => {
+beforeAll(async () => {
   process.env.RELAY_DATA = "mock";
   delete process.env.DATABASE_URL;
   reset();
-});
+  // The first read starts the demo board and the in-memory database, which takes seconds on a slow machine and is
+  // not what any test here measures.
+  await Promise.all([handView(), siteStanding()]);
+  globalThis.__relayStanding = undefined;
+}, 60_000);
 afterAll(() => {
   if (saved.data === undefined) delete process.env.RELAY_DATA;
   else process.env.RELAY_DATA = saved.data;
