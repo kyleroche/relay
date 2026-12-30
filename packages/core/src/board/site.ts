@@ -168,7 +168,7 @@ export function ledgerRows(event: BoardEventView, trusted: readonly string[], si
       if (!by || !(profileOf(by) ?? "").startsWith(RELAY_PROFILE)) return [];
       return row("run.started", `${lane ?? "a lane"} took ${title}`, { until: event.payload.until });
     case "task.blocked":
-      return event.payload.kind === HOLD.gate ? row("task.held", `${title}: ${event.payload.reason ?? "held at the gate"}`, { reason: event.payload.reason }) : [];
+      return event.payload.kind === HOLD.gate || event.payload.kind === HOLD.request ? row("task.held", `${title}: ${event.payload.reason ?? "held at the gate"}`, { reason: event.payload.reason }) : [];
     case "task.completed":
       // a step's own task (an eval) ending is not an approval; its run row says how it went
       return step ? [] : row("task.approved", `${title}: ${event.payload.result ?? "done"}`, { result: event.payload.result });

@@ -11,6 +11,8 @@
  *   two rules    a bot, which is a token rather than a signed-in person, never approves a task it opened and never
  *                releases a task whose text it wrote any part of: it would be deciding on its own work. Releasing
  *                also takes `tokens:write`. Both are judged from who the board says wrote a message.
+ *   requests     a task opened for someone who is not an operator (`requester`) is made held, and accepting it is
+ *                a person's: no token releases one, whatever its scopes.
  *   grants       what a task may reach or spend beyond the default of nothing (a capability set, a paid sandbox
  *                run) is a signed-in person's to give, never a token's.
  *   the brief    a task the site opens has its brief in the thread before any worker can claim it.
@@ -26,7 +28,7 @@ import type { GitHubClient } from "../github/client.ts";
 import type { BoardSession } from "./client.ts";
 import { LABEL, RELAY_MESSAGE } from "./mapping.ts";
 import { actorProfile, BRIEF_PROFILE, postBrief, SITE_PROFILE, writtenAs } from "./site.ts";
-import { approveTask, closeTask, grantTask, releaseTask, requestChanges, requeueTask, TaskError, type ApproveResult, type BoardTask, type CloseResult, type OpenTaskInput, type RequeueOptions } from "./tasks.ts";
+import { approveTask, closeTask, grantTask, releaseTask, requestChanges, requeueTask, TaskError, toTask, type ApproveResult, type BoardTask, type CloseResult, type OpenTaskInput, type RequeueOptions } from "./tasks.ts";
 import { openServedTask } from "./workers.ts";
 
 /** Who asked: `human:<login>` for a signed-in person, `bot:<token name>` for a token, with the scopes a token carries. */
@@ -91,13 +93,15 @@ export function requestChangesFor(desk: Desk, github: GitHubClient | undefined, 
   return requestChanges(desk.words, github, id, note);
 }
 
-/** Lift the injection gate's hold for the text as it stands. */
+/** Lift the injection gate's hold, or accept a request, for the text as it stands. */
 export async function releaseFor(desk: Desk, id: string): Promise<BoardTask> {
   const asker = desk.asker;
   if (isBot(asker)) {
     if (asker.scopes && !asker.scopes.includes("tokens:write")) throw new TaskError(`${asker.actor} cannot release ${id}: its token lacks tokens:write. A signed-in person, or a bot whose token holds tokens:write and wrote none of the task's text, decides.`, 403);
     // the gate grades the task's own text and every note in its thread: none of it is the bot's to call safe if the bot wrote it
     const thread = await desk.session.board.thread(id.trim());
+    // accepting someone else's ask spends the owner's subscription on it: a person's decision, like a grant
+    if (thread.message.task && toTask(thread.message).requester) throw new TaskError(`${asker.actor} cannot release ${id}: it is a request, and accepting a request is a signed-in person's decision.`, 403);
     const graded = [thread.message, ...thread.replies.filter((m) => !m.deleted && (m.labels?.[LABEL.relay] === undefined || m.labels[LABEL.relay] === RELAY_MESSAGE.note))];
     if (graded.some((m) => writtenAs(m, asker.actor))) throw new TaskError(`${asker.actor} wrote part of the text of ${id} and cannot release it. A person, or another bot with tokens:write, reads the text and decides.`, 403);
   }

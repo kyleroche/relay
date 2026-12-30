@@ -44,6 +44,12 @@ export interface TaskBlock {
   step?: string;
   evaluates?: string;
   branch?: string;
+  /**
+   * Who asked, when the task was opened for someone who is not one of relay's own operators: `<channel>:<name>`, such
+   * as `github:octocat`. A task that carries one is a request (`HOLD.request`). It is not in the registered schema's
+   * properties: a schema version never changes on the board, and this one lets other properties through.
+   */
+  requester?: string;
 }
 
 /** How a run ended, for the next run and for the commands that act on the task. */

@@ -27,8 +27,8 @@ import { laneUnservedProblem, isLaneName, laneNameProblem } from "../tasks/lanes
 import { sha256 } from "../util.ts";
 import { boardCode, describeBoardError } from "./client.ts";
 import { PLAN_FILE, planOrder, planProblem, type Plan } from "./plan.ts";
-import { CLOUD_APPROVED, HOLD, isBranchName, isBranchOf, LABEL, mayIn, OPEN_STATES, parsePlanHold, REPORT_REASON, parseEvalHold, parsePullUrl, parseRef, projectOfChannel, RELAY_MESSAGE, relayLabels, relayState, splitTaskText, taskText, TEXT_MAX, WORK_SUBTREE, workChannel, type RelayState } from "./mapping.ts";
-import { ASSET_SCHEMA, blocksOf, evalText, GRANT_SCHEMA, grantText, prose, releaseText, RUN_SCHEMA, TASK_SCHEMA, taskBlockText, trustedBlocks, USAGE_SCHEMA, withoutBlocks, type AssetBlock, type GrantBlock, type RunBlock, type TaskBlock, type UsageBlock } from "./schemas.ts";
+import { CLOUD_APPROVED, HOLD, isBranchName, isBranchOf, isRequester, issueLine, LABEL, mayIn, OPEN_STATES, parsePlanHold, REPORT_REASON, parseEvalHold, parsePullUrl, parseRef, projectOfChannel, RELAY_MESSAGE, relayLabels, relayState, requestHoldReason, splitTaskText, taskText, TEXT_MAX, WORK_SUBTREE, workChannel, type RelayState } from "./mapping.ts";
+import { ASSET_SCHEMA, blocksOf, evalText, GRANT_SCHEMA, grantText, prose, RELEASE_SCHEMA, releaseText, RUN_SCHEMA, TASK_SCHEMA, taskBlockText, trustedBlocks, USAGE_SCHEMA, withoutBlocks, type AssetBlock, type GrantBlock, type ReleaseBlock, type RunBlock, type TaskBlock, type UsageBlock } from "./schemas.ts";
 
 /** A refusal with the HTTP status a route would answer: 400 bad input, 404 no such task, 409 wrong state, 502/503 GitHub. */
 export class TaskError extends Error {
@@ -58,6 +58,8 @@ export interface BoardTask {
   step: string | null;
   evaluates: string | null;
   branch: string | null;
+  /** Who asked, on a request: a task opened for someone who is not an operator (`github:octocat`). Null on any other task. */
+  requester: string | null;
   /** The pull request a task in review waits on: the reason of its hold. */
   pr: { repo: string; number: number; url: string } | null;
   /** Why it is held, for review, held and blocked. */
@@ -95,6 +97,7 @@ export function toTask(m: MessageView): BoardTask {
     step: routing.step ?? null,
     evaluates: routing.evaluates ?? null,
     branch: routing.branch ?? null,
+    requester: routing.requester ?? null,
     pr: (hold?.kind === HOLD.review ? parsePullUrl(hold.reason) : hold?.kind === HOLD.eval ? parsePullUrl(parseEvalHold(hold.reason)?.pr) : undefined) ?? null,
     hold,
     result: m.task.result ?? null,
@@ -123,6 +126,11 @@ export interface OpenTaskInput {
   step?: string;
   evaluates?: string;
   branch?: string;
+  /**
+   * Who asked, when it is not the caller's own ask: `<channel>:<name>` as the channel verified it. The task is then a
+   * request: it is made held (`HOLD.request`) and no worker runs it until a person has released its text.
+   */
+  requester?: string;
   /** Tasks that must complete first, by ID. */
   needs?: string[];
   /** The same key again answers the task the first call made. */
@@ -141,6 +149,12 @@ export function openTaskProblem(i: OpenTaskInput): string | undefined {
   if (i.model !== undefined && !isModelId(i.model)) return `model '${i.model}' is not a model id`;
   // a base and a branch reach git as arguments
   for (const key of ["base", "branch"] as const) if (i[key] !== undefined && !isBranchName(i[key]!)) return `${key} '${i[key]}' is not a branch name`;
+  if (i.requester !== undefined) {
+    if (!isRequester(i.requester)) return `requester must be <channel>:<name> such as github:octocat, not '${i.requester}'`;
+    // what a person accepts is the text: a request brings nothing else that decides where, when or on what it runs
+    if (i.base || i.branch || i.evaluates || i.needs?.length) return "a request starts from the default branch and waits for no other task: base, branch, evaluates and needs are not a requester's to set";
+    if (i.model || i.step) return "a request runs on the lane's default model and runs no step by itself: model and step are not a requester's to set";
+  }
   return undefined;
 }
 
@@ -168,6 +182,8 @@ const NOT_OWNED =
 /** A task as it was just made: not yet in any worker's reach, until `release` puts it there or `hold` keeps it out. */
 interface Made {
   task: MessageView;
+  /** False when the same idempotency key already made it: the task is as it was left, and nothing here changes it. */
+  fresh: boolean;
   flagged: string[];
   hold(reason: string, kind: string): Promise<MessageView>;
   release(): Promise<MessageView>;
@@ -185,11 +201,13 @@ async function make(board: Board, input: OpenTaskInput): Promise<Made> {
   const body = (input.body ?? "").trim();
   const labels: Record<string, string> = { [LABEL.lane]: input.lane, ...(input.model ? { [LABEL.model]: input.model } : {}) };
   const routing: TaskBlock = {};
-  for (const key of ["repo", "base", "issue", "step", "evaluates", "branch"] as const) if (input[key]) routing[key] = input[key];
+  for (const key of ["repo", "base", "issue", "step", "evaluates", "branch", "requester"] as const) if (input[key]) routing[key] = input[key];
   const block = Object.keys(routing).length ? `\n\n${taskBlockText(routing)}` : "";
   let text = `${taskText(title, prose(body))}${block}`;
   const attachments = [];
   if (text.length > TEXT_MAX) {
+    // a person accepts a request by reading it where it is shown, and an attached body is not shown there
+    if (input.requester) throw new TaskError(`a request's text must fit in the task itself, so that whoever accepts it reads all of it: it is ${text.length.toLocaleString("en-US")} characters with its title, and the limit is ${TEXT_MAX.toLocaleString("en-US")}`, 400);
     attachments.push(await board.upload({ data: new TextEncoder().encode(body), name: "task.md", type: "text/markdown" }));
     text = `${taskText(title, `The full text of this task is in the attached task.md (${body.length.toLocaleString("en-US")} characters).`)}${block}`;
   }
@@ -210,14 +228,14 @@ async function make(board: Board, input: OpenTaskInput): Promise<Made> {
     throw new TaskError("the task's text carries a data block (a json#name@version fence); write it as a plain code fence", 400);
   }
   const flagged = precheckTask(`${title}\n\n${body}`);
-  if (claim) return { task, flagged, hold: (reason, kind) => claim.block(reason, { kind }), release: () => claim.release() };
+  if (claim) return { task, fresh: true, flagged, hold: (reason, kind) => claim.block(reason, { kind }), release: () => claim.release() };
   // no claim: it waits for other tasks, or the same idempotency key was used before and the task is as it was left
-  return { task, flagged: waits ? flagged : [], hold: (reason, kind) => board.tasks.block(task.id, reason, { kind }), release: async () => task };
+  return { task, fresh: waits, flagged: waits ? flagged : [], hold: (reason, kind) => board.tasks.block(task.id, reason, { kind }), release: async () => task };
 }
 
 /**
  * Open a task in the project's queue. Text the injection gate's pre-check flags is held as it is made, so no worker
- * ever sees it ready. `beforeReady` runs while the task is still out of every worker's reach: what must be in the
+ * ever sees it ready, and so is a request (a task with a `requester`), whatever its text: a person releases it. `beforeReady` runs while the task is still out of every worker's reach: what must be in the
  * thread before the first claim reads it (a site's brief). A body past the board's message limit goes in an attachment, `task.md`, which the runner reads
  * in its place.
  */
@@ -225,7 +243,9 @@ export async function openTask(board: Board, input: OpenTaskInput, opts: { befor
   try {
     const made = await make(board, input);
     await opts.beforeReady?.(toTask(made.task));
-    return toTask(made.flagged.length ? await made.hold(`pre-check: ${made.flagged.join(", ")}`.slice(0, 900), HOLD.gate) : await made.release());
+    const flagged = made.flagged.length ? `pre-check: ${made.flagged.join(", ")}` : "";
+    if (input.requester) return toTask(made.fresh ? await made.hold([requestHoldReason(input.requester), flagged].filter(Boolean).join("; ").slice(0, 900), HOLD.request) : made.task);
+    return toTask(flagged ? await made.hold(flagged.slice(0, 900), HOLD.gate) : await made.release());
   } catch (e) {
     throw asTaskError(e);
   }
@@ -235,7 +255,7 @@ export async function openTask(board: Board, input: OpenTaskInput, opts: { befor
  * Open a task and keep it out of every worker's reach until `release` is called: for a task that only makes sense
  * once something else is in place. `cancel` calls it off instead.
  */
-export async function openTaskHeldBack(board: Board, input: Omit<OpenTaskInput, "needs" | "idempotencyKey">): Promise<{ task: BoardTask; release: () => Promise<void>; cancel: (reason: string) => Promise<void> }> {
+export async function openTaskHeldBack(board: Board, input: Omit<OpenTaskInput, "needs" | "idempotencyKey" | "requester">): Promise<{ task: BoardTask; release: () => Promise<void>; cancel: (reason: string) => Promise<void> }> {
   try {
     const made = await make(board, input);
     if (made.flagged.length) {
@@ -307,8 +327,23 @@ export async function gateInput(board: Board, thread: ThreadView): Promise<{ tex
   const task = toTask(thread.message);
   const body = await fullBody(board, thread, task.body);
   const notes = threadNotes(thread);
-  const text = gateText({ title: task.title, body, note: notes.length ? notes.map((n) => n.text).join("\n\n") : null });
+  const text = gatedText(task.title, body, notes);
   return { text, digest: sha256(text), title: task.title, body, notes };
+}
+
+const gatedText = (title: string, body: string, notes: TaskDetail["notes"]): string => gateText({ title, body, note: notes.length ? notes.map((n) => n.text).join("\n\n") : null });
+
+/**
+ * Whether a person accepted a request: a release, from someone a decision is believed from, of the task's text as it
+ * stands with the notes that were in the thread when they released it. A note added after that does not undo the
+ * acceptance (the gate grades it, as on any task); an edit of the task's own text does, since nobody read the new one.
+ */
+export async function requestAccepted(board: Board, thread: ThreadView, trusted: readonly string[]): Promise<boolean> {
+  const releases = trustedBlocks<ReleaseBlock>(thread.replies, RELEASE_SCHEMA, trusted, { deciding: true });
+  if (!releases.length) return false;
+  const task = toTask(thread.message);
+  const body = await fullBody(board, thread, task.body);
+  return releases.some((r) => r.data.digest === sha256(gatedText(task.title, body, threadNotes({ ...thread, replies: thread.replies.slice(0, r.index) }))));
 }
 
 /**
@@ -644,7 +679,7 @@ export async function approveTask(board: Board, github: GitHubClient | undefined
     if (pull.state !== "open") throw new TaskError(`PR #${number} is ${pull.state}, not open.`, 409);
     const problem = await settleProblem(board, thread);
     if (problem) throw new TaskError(problem, 403);
-    const closes = task.issue && task.issue.repo === repo ? `\n\nCloses #${task.issue.number}` : "";
+    const closes = issueLine(task, repo);
     try {
       const merge = await github.mergePullRequest(repo, number, { method: opts.method ?? "squash", title: `${pull.title} (#${number})`, message: `relay: approved${opts.by ? ` by ${opts.by}` : ""} (task ${task.id})${closes}`, sha: pull.head_sha });
       sha = merge.sha || null;
@@ -749,8 +784,8 @@ export async function requestChanges(board: Board, github: GitHubClient | undefi
 }
 
 /**
- * Lift the injection gate's hold for the text as it stands: a `relay-release` block with that text's digest, then the
- * unblock. The board lets only the task's owner, or someone who manages its channel, lift a hold; the block is what
+ * Lift the injection gate's hold, or accept a request, for the text as it stands: a `relay-release` block with that
+ * text's digest, then the unblock. The board lets only the task's owner, or someone who manages its channel, lift a hold; the block is what
  * tells the next run which text a person read. A worker believes the block only from a trusted author, so where the
  * caller's handle is not one (a site writing for a person), `own` is the handle the block goes out on and `by` says
  * who asked.
@@ -758,7 +793,7 @@ export async function requestChanges(board: Board, github: GitHubClient | undefi
 export async function releaseTask(board: Board, id: string, opts: { own?: Board; by?: string } = {}): Promise<BoardTask> {
   const thread = await readThread(board, id);
   const task = toTask(thread.message);
-  if (task.state !== "held") throw new TaskError(`${task.id} is ${task.state}, not held; only a task the gate holds can be released.`, 409);
+  if (task.state !== "held") throw new TaskError(`${task.id} is ${task.state}, not held; only a task the gate holds, or a request nobody accepted yet, can be released.`, 409);
   const problem = await settleProblem(board, thread);
   if (problem) throw new TaskError(problem, 403);
   try {
@@ -788,6 +823,8 @@ export async function requeueTask(board: Board, id: string, opts: RequeueOptions
   const { task, thread } = await getTask(board, id);
   if (task.state === "done" || task.state === "closed") throw new TaskError(`${task.id} is ${task.state}; a finished task is not requeued. Open a new one.`, 409);
   if (task.state === "running") throw new TaskError(`${task.id} is running on ${task.claim?.actor ?? "a worker"}${task.claim ? ` until ${task.claim.until}` : ""}; it returns to the queue by itself if that worker stops renewing. relay task close stops the run.`, 409);
+  // a request is accepted by a person who read it, which is a release; lifting its hold any other way would hand it to a worker unread
+  if (task.hold?.kind === HOLD.request) throw new TaskError(`${task.id} is a request from ${task.requester ?? "someone else"} that nobody has accepted. A person reads it and releases it: relay task release ${task.id}`, 409);
   // reopening and lifting a hold are the owner's: asked before the labels move, so a refusal changes nothing
   const owners = task.state === "failed" || task.state === "review" || task.state === "held" || task.state === "blocked";
   const problem = owners ? await settleProblem(board, thread) : undefined;
@@ -865,8 +902,12 @@ export async function closeTask(board: Board, github: GitHubClient | undefined, 
       }
       if (task.issue) {
         await github.createComment(task.issue.repo, task.issue.number, comment);
-        await github.request("PATCH", `/repos/${task.issue.repo}/issues/${task.issue.number}`, { state: "closed", state_reason: "not_planned" });
-        gh.issue_closed = true;
+        // a request's issue is where someone asked, not an issue relay was given to answer: it may be another person's
+        // report, with more than this one ask on it. It is told, and left open.
+        if (!task.requester) {
+          await github.request("PATCH", `/repos/${task.issue.repo}/issues/${task.issue.number}`, { state: "closed", state_reason: "not_planned" });
+          gh.issue_closed = true;
+        }
       }
     } catch (e) {
       gh.error = describeGitHub(e).slice(0, 300);

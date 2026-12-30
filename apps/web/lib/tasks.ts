@@ -20,7 +20,7 @@ export const STATE_HINT: Record<RelayState, string> = {
   queued: "Ready for a worker that serves its lane (new, sent back with a note, or requeued).",
   running: "A worker holds it and the lane is working in a fresh clone; the claim is a lease the job keeps renewing.",
   review: "The pull request (or the outputs, a report, a proposed plan) is there. Look at it, then approve, or send it back with a note.",
-  held: "The injection gate flagged the text as instructions aimed at the agent; no worker runs it until someone reads it and releases it.",
+  held: "The injection gate flagged the text as instructions aimed at the agent, or the task is a request from someone who is not an operator; no worker runs it until someone reads it and releases it.",
   blocked: "Held for another reason: a step (an eval) is looking at the work, or the board holds a task whose text someone else edited.",
   done: "Merged (by an approval here or on GitHub), or its outputs were approved.",
   failed: "A worker gave up; the reason says why. Requeue retries it.",
@@ -135,10 +135,14 @@ export function planOpened(replies: ReadonlyArray<{ text: string; by: string; lo
   return [];
 }
 
-/** Which decisions a task's state allows, as core's task functions accept them (packages/core/src/board/tasks.ts). */
-export function decisionsFor(state: RelayState): TaskDecisions {
+/** A request nobody has accepted yet: a task opened for someone who is not an operator, held until a person releases it. */
+export const isOpenRequest = (t: Pick<Task, "hold">): boolean => t.hold?.kind === HOLD.request;
+
+/** Which decisions a task allows, as core's task functions accept them (packages/core/src/board/tasks.ts): a request is accepted by a release, never requeued. */
+export function decisionsFor(t: Pick<Task, "state" | "hold">): TaskDecisions {
+  const { state } = t;
   const finished = state === "done" || state === "closed";
-  return { review: state === "review", release: state === "held", requeue: !finished && state !== "running", close: !finished };
+  return { review: state === "review", release: state === "held", requeue: !finished && state !== "running" && !isOpenRequest(t), close: !finished };
 }
 
 /**

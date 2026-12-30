@@ -25,6 +25,7 @@ function show(d: board.TaskDetail): void {
   console.log(`title: ${t.title}`);
   console.log(`queue: ${t.channel}${t.repo ? `  repo ${t.repo}` : ""}${t.base ? `  base ${t.base}` : ""}`);
   if (t.issue) console.log(`issue: https://github.com/${t.issue.repo}/issues/${t.issue.number}`);
+  if (t.requester) console.log(`asked by: ${t.requester} (a request: it runs once a person has released it)`);
   const pr = t.pr ?? d.thread.replies.flatMap((m) => board.blocksOf<board.RunBlock>(m, board.RUN_SCHEMA)).at(-1)?.pr;
   if (pr) console.log(`pr:    ${pr.url}`);
   if (t.evaluates) console.log(`looks at: ${t.evaluates}${t.branch ? ` (${t.branch})` : ""}`);
@@ -190,7 +191,7 @@ export function registerTask(program: Command): void {
     .command("release")
     .argument("<task-id>", "the task's ID on the board")
     .option("--json")
-    .description("Lift the injection gate's hold on a task for its text as it stands: it returns to the queue, and only text added later is graded again")
+    .description("Lift the injection gate's hold on a task, or accept a request someone else made, for its text as it stands: it goes to the queue, and only text added later is graded again")
     .action((id: string, o: { json?: boolean }) =>
       act(async () => {
         const t = await board.releaseTask(openBoard(), id);

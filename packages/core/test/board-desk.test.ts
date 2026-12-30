@@ -108,6 +108,21 @@ describe("two rules for a bot", () => {
   });
 });
 
+describe("requests", () => {
+  it("a bot opens one for someone else and it lands held; accepting it is a signed-in person's, whatever a token's scopes", async () => {
+    const s = await site();
+    const lead: Asker = { actor: "bot:lead", scopes: ["tasks:read", "tasks:write"] };
+    const { task } = await openFor(s.desk(lead), input({ requester: "github:octocat", issue: `${REPO}#4` }));
+    expect(task).toMatchObject({ state: "held", requester: "github:octocat", hold: { kind: HOLD.request } });
+    expect(await s.worker.tasks.claim({ channel: "work/" })).toBeNull();
+    // the chief wrote none of the text and holds tokens:write: enough for the gate's hold, not for a request
+    expect(await refusal(releaseFor(s.desk(chief), task.id))).toMatchObject({ status: 403, message: expect.stringMatching(/accepting a request is a signed-in person's decision/) });
+    expect((await releaseFor(s.desk(person), task.id)).state).toBe("queued");
+    // the release is the site's own data, so a worker believes it
+    expect(trustedBlocks<ReleaseBlock>((await s.b.thread(task.id)).replies, RELEASE_SCHEMA, [s.me], { deciding: true })).toHaveLength(1);
+  });
+});
+
 describe("grants", () => {
   it("are a signed-in person's to give, go out as the site's own profile, and are never a token's", async () => {
     const s = await site();

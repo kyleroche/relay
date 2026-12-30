@@ -69,7 +69,25 @@ export const HOLD = {
   eval: "awaiting_eval",
   /** A plan is proposed and a person decides whether its tasks are opened. The reason is `planHoldReason`: the message that carries the plan and its digest. */
   plan: "awaiting_plan",
+  /** Someone who is not an operator asked for it, and no person has read the text and released it yet. The reason is `requestHoldReason`. */
+  request: "awaiting_accept",
 } as const;
+
+/**
+ * Who a request is from: the channel the ask came in on and the name that channel verified, `github:octocat`. Never a
+ * relay actor (`human:` and `bot:` are the site's own callers).
+ */
+export const isRequester = (s: string): boolean => /^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(s) && !/^(human|bot):/.test(s);
+/** The reason of a request hold: who asked, and the one thing that lifts it. */
+/**
+ * How a task's pull request and its merge commit name the task's issue, when it is in the same repository: an issue
+ * relay was given to answer is closed by the merge; the issue a request was made on is only referred to, since it may
+ * be someone else's report with more on it than this one ask.
+ */
+export const issueLine = (task: { issue: { repo: string; number: number } | null; requester: string | null }, repo: string): string =>
+  task.issue && task.issue.repo === repo ? `\n\n${task.requester ? "For" : "Closes"} #${task.issue.number}` : "";
+
+export const requestHoldReason = (requester: string): string => `request from ${requester}: a person reads the text and releases it`;
 
 /** The reason of an eval hold: the step, the lane it runs on, its task, and the pull request it looks at. */
 export const evalHoldReason = (h: { step: string; lane: string; task: string; pr?: string }): string => `${h.step} on the ${h.lane} lane: task ${h.task}${h.pr ? ` on ${h.pr}` : ""}`;
@@ -91,7 +109,8 @@ export const REPORT_REASON = "report";
  * The one word relay shows for a task:
  *   waiting   a task it needs has not completed            queued    ready for a worker
  *   running   a worker holds it                            review    held for a person's decision on a PR, outputs, a report or a plan
- *   held      held by the injection gate                   blocked   held for any other reason (a question, an approval, an edit)
+ *   held      held by the injection gate, or a request     blocked   held for any other reason (a question, an approval, an edit)
+ *             nobody has released yet
  *   done      completed                                    failed    a worker gave up; reopen retries it
  *   closed    called off by its owner
  */
@@ -108,7 +127,7 @@ export function relayState(task: Pick<TaskView, "state" | "blocked">): RelayStat
     case "claimed":
       return "running";
     case "blocked":
-      return task.blocked?.kind === HOLD.review || task.blocked?.kind === HOLD.plan ? "review" : task.blocked?.kind === HOLD.gate ? "held" : "blocked";
+      return task.blocked?.kind === HOLD.review || task.blocked?.kind === HOLD.plan ? "review" : task.blocked?.kind === HOLD.gate || task.blocked?.kind === HOLD.request ? "held" : "blocked";
     case "completed":
       return "done";
     case "failed":

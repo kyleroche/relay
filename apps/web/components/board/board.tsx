@@ -12,7 +12,7 @@ import { RelTime } from "@/components/ui/rel-time";
 import { siteSettles, type SiteReach } from "@/lib/board";
 import { BUILTIN_LANES, workerOfClaim } from "@/lib/board-read";
 import type { CloudView } from "@/lib/cloud/view";
-import { claimProfile, COLUMNS, columnOf, decisionsFor, evalWait, reviewKind, taskPagePath, TONE_TEXT } from "@/lib/tasks";
+import { claimProfile, COLUMNS, columnOf, decisionsFor, evalWait, isOpenRequest, reviewKind, taskPagePath, TONE_TEXT } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 
 /**
@@ -48,6 +48,7 @@ function Why({ t }: { t: Task }) {
         .
       </p>
     );
+  if (isOpenRequest(t)) return <p className="mt-1.5 line-clamp-3 text-xs text-warn">A request from {t.requester ?? "someone else"}, not accepted yet. Read the task on its page, then accept it or close it.</p>;
   if (t.state === "held") return <p className="mt-1.5 line-clamp-3 text-xs text-warn">Stopped by the injection gate{t.hold?.reason ? `: ${t.hold.reason}` : ""}. Read the task on its page before releasing it.</p>;
   if (waits)
     return (
@@ -72,7 +73,7 @@ function Why({ t }: { t: Task }) {
 }
 
 function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: Task; now: number; workers: readonly board.WorkerView[]; canWrite: boolean; settles: boolean; servedLanes: readonly string[]; cloud?: CloudView }) {
-  const can = decisionsFor(t.state);
+  const can = decisionsFor(t);
   const worker = workerOfClaim(workers, t.claim);
   return (
     <li className="rounded-md border bg-card p-3 text-sm">
@@ -118,7 +119,7 @@ function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: T
       {(can.review || can.release || can.requeue || can.close) && settles && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t pt-2.5">
           {can.review && <ReviewActions taskId={t.id} pr={t.pr?.number ?? null} kind={reviewKind(t)} canWrite={canWrite} size="sm" />}
-          {can.release && <ReleaseAction taskId={t.id} canWrite={canWrite} size="sm" />}
+          {can.release && <ReleaseAction taskId={t.id} canWrite={canWrite} request={isOpenRequest(t)} size="sm" />}
           {can.requeue && <RequeueAction taskId={t.id} lane={t.lane} model={t.model} state={t.state} builtinLanes={BUILTIN_LANES} servedLanes={servedLanes} canWrite={canWrite} size="sm" />}
           {can.close && <CloseAction taskId={t.id} state={t.state} pr={t.pr?.number ?? null} canWrite={canWrite} size="sm" />}
         </div>

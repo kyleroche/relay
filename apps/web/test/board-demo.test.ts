@@ -7,7 +7,7 @@ import { board } from "@relay/core";
 import { siteBoard, siteReach, siteSettles } from "../lib/board.ts";
 import { fleet, openTasks, planMeters, recentTasks, waitingOnYou, workerOfClaim } from "../lib/board-read.ts";
 import { projectProfile } from "../lib/profile.ts";
-import { COLUMNS, columnOf, decisionsFor, evalWait, reviewKind } from "../lib/tasks.ts";
+import { COLUMNS, columnOf, decisionsFor, evalWait, reviewKind, type RelayState } from "../lib/tasks.ts";
 
 const saved = { data: process.env.RELAY_DATA, url: process.env.DATABASE_URL };
 
@@ -132,10 +132,13 @@ describe("the demo's profiles", () => {
 
 describe("what a state allows", () => {
   it("follows core's task functions", () => {
-    expect(decisionsFor("review")).toEqual({ review: true, release: false, requeue: true, close: true });
-    expect(decisionsFor("held")).toEqual({ review: false, release: true, requeue: true, close: true });
-    expect(decisionsFor("running")).toEqual({ review: false, release: false, requeue: false, close: true });
-    for (const s of ["done", "closed"] as const) expect(decisionsFor(s)).toEqual({ review: false, release: false, requeue: false, close: false });
-    for (const s of ["waiting", "queued", "blocked", "failed"] as const) expect(decisionsFor(s)).toMatchObject({ review: false, requeue: true, close: true });
+    const at = (state: RelayState, hold: { kind: string; reason: string } | null = null) => decisionsFor({ state, hold });
+    expect(at("review")).toEqual({ review: true, release: false, requeue: true, close: true });
+    expect(at("held", { kind: board.HOLD.gate, reason: "pre-check" })).toEqual({ review: false, release: true, requeue: true, close: true });
+    // a request is accepted by a release or declined by a close; putting it back in the queue is neither
+    expect(at("held", { kind: board.HOLD.request, reason: "request from github:octocat" })).toEqual({ review: false, release: true, requeue: false, close: true });
+    expect(at("running")).toEqual({ review: false, release: false, requeue: false, close: true });
+    for (const s of ["done", "closed"] as const) expect(at(s)).toEqual({ review: false, release: false, requeue: false, close: false });
+    for (const s of ["waiting", "queued", "blocked", "failed"] as const) expect(at(s)).toMatchObject({ review: false, requeue: true, close: true });
   });
 });

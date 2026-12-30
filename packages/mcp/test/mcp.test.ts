@@ -311,6 +311,53 @@ describe("relay mcp tools", () => {
       await grok.server.close();
     });
 
+    it("opens a request for someone who is not an operator: held until a person releases it, read back only for who asked", async () => {
+      const s = await site();
+      const lead = await s.as("token:lead", ["tasks:write", "tasks:read"]);
+      const call = (name: string, args: Record<string, unknown>) => lead.client.callTool({ name, arguments: args });
+      const ask = { project: "demo", title: "Add dark mode", body: "Toggle in the header.", requested_by: "github:octocat", issue: "acme/demo#12" };
+      expect(textOf(await call("relay_task_create", { ...ask, issue: "acme/other#12" }))).toMatch(/not an issue of acme\/demo/);
+      expect(textOf(await call("relay_task_create", { ...ask, base: "release" }))).toMatch(/not a requester's to set/);
+      expect(textOf(await call("relay_task_create", { ...ask, model: "gpt-6-sol" }))).toMatch(/model and step are not a requester's to set/);
+      // a body that would go to an attachment is one the person who accepts it would not be shown
+      expect(textOf(await call("relay_task_create", { ...ask, body: "x".repeat(12_000) }))).toMatch(/must fit in the task itself/);
+      expect(textOf(await call("relay_task_create", { ...ask, requested_by: "human:kyleroche" }))).toMatch(/requester must be <channel>:<name>/);
+      // no slug: the project is the one registered for the issue's repository, and there is none for a repository relay does not know
+      const { project: _slug, ...bare } = ask;
+      expect(textOf(await call("relay_task_create", { ...bare, issue: "acme/unknown#1" }))).toMatch(/no project is registered for acme\/unknown/);
+      expect(textOf(await call("relay_task_create", { title: "x" }))).toMatch(/project is required/);
+      // exactly what the lead's connection adds to a requester's calls (apps/lead/agent/lib/requester.ts `relayOffer`), on every tool
+      const provided = { requested_by: "github:octocat", issue: "acme/demo#12", lane: "any", idempotency_key: "lead:abc" };
+      const made = jsonOf<{ task_id: string; created_at: string }>(await call("relay_task_create", { title: ask.title, body: ask.body, ...provided }));
+      // what the requester's side is told, whole: how it stands, and nothing of the thread, the worker or the hold's text
+      const theirs = { task_id: made.task_id, state: "held", title: "Add dark mode", project: "demo", issue: "acme/demo#12", requested_by: "github:octocat", waits_for: "the owner to accept it", pr_url: null, reason: null, created_at: made.created_at };
+      expect(made).toEqual({ ...theirs, created: true });
+      expect(jsonOf(await call("relay_task_get", { task_id: made.task_id, ...provided }))).toEqual(theirs);
+      // the operator's view of the same task
+      expect(jsonOf(await call("relay_task_get", { task_id: made.task_id }))).toMatchObject({ lane: "any", requested_by: "github:octocat", hold: { kind: "awaiting_accept" }, notes: expect.any(Array) });
+      expect(await s.b.as("relay-mini-claude").tasks.claim({ channel: "work/" })).toBeNull();
+      // the lead reads on the requester's behalf: their own request, and nobody else's task
+      expect(jsonOf<{ title: string }>(await call("relay_task_get", { task_id: made.task_id, requested_by: "github:octocat" })).title).toBe("Add dark mode");
+      const plain = jsonOf<{ task_id: string }>(await call("relay_task_create", { project: "demo", title: "The owner's own task" }));
+      // someone else's request, the owner's own task and a task that does not exist are one answer
+      const absent = textOf(await call("relay_task_get", { task_id: "msg_nope", requested_by: "github:octocat" }));
+      expect(absent).toBe("relay: No task msg_nope.");
+      expect(textOf(await call("relay_task_get", { task_id: made.task_id, requested_by: "github:mallory" }))).toBe(absent.replace("msg_nope", made.task_id));
+      expect(textOf(await call("relay_task_get", { task_id: plain.task_id, requested_by: "github:octocat" }))).toBe(absent.replace("msg_nope", plain.task_id));
+      // putting it back in the queue is not accepting it, and no token accepts one
+      expect(textOf(await call("relay_task_requeue", { id: made.task_id }))).toMatch(/nobody has accepted/);
+      const chief = await s.as("token:chief", ["tasks:read", "tokens:write"]);
+      expect(textOf(await chief.client.callTool({ name: "relay_task_release", arguments: { id: made.task_id } }))).toMatch(/is a request from github:octocat\. A person accepts it/);
+      // nor does the owner's own agent on the owner's machine (stdio: every scope, the machine's own login on the board)
+      const local = await connect({ canWrite: true, board: { open: () => board.connectBoard(s.b), asActor: false } });
+      expect(textOf(await local.client.callTool({ name: "relay_task_release", arguments: { id: made.task_id } }))).toMatch(/A person accepts it/);
+      expect(jsonOf<{ state: string }>(await call("relay_task_get", { task_id: made.task_id })).state).toBe("held");
+      for (const c of [lead, chief, local]) {
+        await c.client.close();
+        await c.server.close();
+      }
+    });
+
     it("review: tasks:write sends back with a note that carries no data; the opener cannot approve, a bot with tasks:decide can; tasks:read is refused", async () => {
       const s = await site();
       const grok = await s.as("token:oauth:grok-bot", ["tasks:write", "tasks:read"]);

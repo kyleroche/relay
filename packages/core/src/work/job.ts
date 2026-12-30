@@ -5,6 +5,7 @@
  *     wrote in it, the brief the control plane attached, and the blocks earlier runs left
  *   keep the claim: the lease is renewed at a third of its length while the job runs. A lost claim ends the lane,
  *     and the board is asked once more before anything is pushed
+ *   a request nobody accepted (a task with a requester and no release of its text) is held again, `kind: awaiting_accept`
  *   fresh clone into $RELAY_HOME/work/<ref>
  *   the injection gate (tasks/gate.ts) grades the text; a hold ends the job with the task held, `kind: gate`
  *   then one of three: a code lane's work to a pull request, a nodes workflow to attached outputs, or a step's own
@@ -25,10 +26,10 @@ import { homedir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { BoardError, type Board, type ClaimedTask, type ThreadView } from "@vercel/board";
 import { describeBoardError } from "../board/client.ts";
-import { branchFor, evalHoldReason, HOLD, isBranchName, isBranchOf, LABEL, parseEvalHold, planHoldReason, RELAY_MESSAGE, REPORT_REASON, taskRef } from "../board/mapping.ts";
+import { branchFor, evalHoldReason, HOLD, isBranchName, isBranchOf, issueLine, LABEL, parseEvalHold, planHoldReason, RELAY_MESSAGE, REPORT_REASON, requestHoldReason, taskRef } from "../board/mapping.ts";
 import { parsePlan, PLAN_FILE, planSummary } from "../board/plan.ts";
 import { assetText, ASSET_SCHEMA, blocksOf, EVAL_SCHEMA, evalText, isTrustedActor, prose, RELEASE_SCHEMA, RUN_SCHEMA, runText, trustedBlocks, usageText, type AssetBlock, type EvalBlock, type ReleaseBlock, type RunBlock, type UsageBlock } from "../board/schemas.ts";
-import { asOwner, fullBody, gateInput, grantsOf, isModelId, openTaskHeldBack, skipStep, threadNotes, toTask, type BoardTask } from "../board/tasks.ts";
+import { asOwner, fullBody, gateInput, grantsOf, isModelId, openTaskHeldBack, requestAccepted, skipStep, threadNotes, toTask, type BoardTask } from "../board/tasks.ts";
 import { listWorkers, servedLanes } from "../board/workers.ts";
 import { findOnPath } from "../github/client.ts";
 import { runClaude, type ClaudeModel } from "../lanes/claude.ts";
@@ -872,7 +873,7 @@ async function runCodeTask(j: Job): Promise<JobResult> {
 
   // an answer that declined every finding has nothing new to push
   if (!answering || (await count(`origin/${branch}..HEAD`))) await j.host.push(j.dir, branch);
-  const closes = task.issue && task.issue.repo === repo ? `\n\nCloses #${task.issue.number}` : "";
+  const closes = issueLine(task, repo);
   const pr = (j.report.pr = (await j.host.findPr(repo, branch)) ?? (await j.host.createPr(repo, { base, head: branch, title: `${lane}: ${task.title || id}`, body: `relay task ${id}, ${lane} lane on ${j.opts.workerName}.${closes}` })));
   // an after-pr step looks at the work before a person is asked: once per task, on a lane that did not do the work.
   // A paid run's sandbox writes to the board only as its own profile, and a task opened that way is one no worker
@@ -1009,6 +1010,13 @@ export async function runJob(claim: ClaimedTask, opts: JobOptions): Promise<JobR
   try {
     const thread = await board.thread(id);
     const task = toTask(thread.message);
+    // A request (a task opened for someone who is not an operator) runs only once a person has read its text and
+    // released it. It is made held, so it gets here unaccepted only when its hold was lifted some other way.
+    if (task.requester && !(await requestAccepted(board, thread, opts.trusted))) {
+      report.summary = requestHoldReason(task.requester);
+      log(`${id}: ${report.summary}; holding it`);
+      return await finish("held", () => claim.block(report.summary.slice(0, 900), { kind: HOLD.request }), { error: report.summary.slice(0, 300) });
+    }
     const repo = task.repo;
     if (task.step && task.evaluates) {
       const work = task.evaluates;
