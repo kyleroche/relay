@@ -35,6 +35,7 @@ const nextConfig: NextConfig = {
     "/usage": migrations,
     "/workers": migrations,
     "/wall": migrations,
+    "/hand": migrations,
   },
   // The Access page moved from /tokens to /access; the flow map and the tasks list gave way to the board at /. A task's
   // page is /tasks/<its ID on the board>; the address it had as a GitHub issue (/tasks/owner/repo/n) lands on the board.

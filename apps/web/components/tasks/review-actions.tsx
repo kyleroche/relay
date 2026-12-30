@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { approveTaskAction, requestChangesAction, type TaskActionResult } from "@/app/tasks/actions";
+import { useArmed } from "@/components/tasks/use-armed";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { approveCopy, type ReviewKind } from "@/lib/review";
@@ -19,10 +20,10 @@ const ICON = { pr: GitMerge, plan: ListChecks, report: BookOpenCheck, outputs: C
  * note, like the Access page's forms (DESIGN.md, item 7). Both call the same core functions the API and the MCP tools
  * use. Renders into the parent's flex-wrap row: the buttons inline, the outcome on a full-width line under them.
  */
-export function ReviewActions({ taskId, pr, kind, canWrite, size = "default" }: { taskId: string; pr: number | null; kind: ReviewKind; canWrite: boolean; size?: "default" | "sm" }) {
+export function ReviewActions({ taskId, pr, kind, canWrite, size = "default" }: { taskId: string; pr: number | null; kind: ReviewKind; canWrite: boolean; size?: "default" | "sm" | "lg" }) {
   const router = useRouter();
   const [result, setResult] = useState<TaskActionResult | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, arm, disarm, hold] = useArmed();
   const [note, setNote] = useState("");
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
@@ -33,13 +34,14 @@ export function ReviewActions({ taskId, pr, kind, canWrite, size = "default" }: 
   const approve = () => {
     if (pending) return;
     if (!confirm) {
-      setConfirm(true);
+      arm();
       return;
     }
+    hold();
     start(async () => {
       const r = await approveTaskAction(taskId);
       setResult(r);
-      setConfirm(false);
+      disarm();
       router.refresh();
     });
   };
@@ -60,7 +62,7 @@ export function ReviewActions({ taskId, pr, kind, canWrite, size = "default" }: 
   const outcome = result && !open ? result : null;
   return (
     <>
-      <Button size={size} onClick={approve} disabled={disabled} onBlur={() => setConfirm(false)} aria-label={confirm ? `Confirm: ${copy.armed}` : copy.label}>
+      <Button size={size} onClick={approve} disabled={disabled} onBlur={disarm} aria-label={confirm ? `Confirm: ${copy.armed}` : copy.label}>
         <Icon className="size-3.5" aria-hidden="true" />
         {pending && confirm ? copy.pending : confirm ? copy.armed : copy.label}
       </Button>

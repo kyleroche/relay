@@ -3,6 +3,7 @@ import { Circle, Pause, Power, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import type { board } from "@relay/core";
 import { Alert } from "@/components/alert";
+import { FleetProblems } from "@/components/fleet-problems";
 import { PageIntro } from "@/components/page-intro";
 import { RetiredWorkers } from "@/components/workers/retired-workers";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -66,17 +67,7 @@ npx @kyleroche/relay work --install --yes`}>
           A worker is a machine with your vendor logins running relay work. It claims tasks from the team&apos;s Vercel Board under its own Vercel login and appears here with its first sign of life.
         </EmptyState>
       )}
-      {problems.length > 0 && (
-        <ul className="mb-4 flex flex-col gap-2">
-          {problems.map((p) => (
-            <li key={p.key}>
-              <Alert tone={p.severity === "bad" ? "bad" : "warn"}>
-                {p.summary} <span className="text-muted-foreground">Fix:</span> <span className="font-mono text-xs">{p.fix}</span>
-              </Alert>
-            </li>
-          ))}
-        </ul>
-      )}
+      <FleetProblems problems={problems} className="mb-4" />
       {all.length > 0 && workers.length === 0 && <p className="text-sm text-muted-foreground">No active workers: every machine on the board has been offline for more than 7 days. Tasks wait until one runs relay work again.</p>}
       <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {workers.map((w) => {

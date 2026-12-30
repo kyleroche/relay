@@ -114,6 +114,9 @@ export function oneLine(text: string, max: number): string {
 }
 const quote = (title: string): string => `"${oneLine(title, 80)}"`;
 /** A worker's name, a version, a lane's reason: what a machine said about itself, short and in quotes. */
+/** What a task asks, as one line for a person: the verb and, for a request, who asked, in quotes since the name is theirs. */
+export const askLine = (ask: Ask, requester?: string | null): string => `${ASK_VERB[ask]}${requester ? ` from ${quote(requester)}` : ""}`;
+
 const said = (text: string): string => `"${oneLine(text, 40)}"`;
 /** A worker that ran one task or one pass and exited (`relay work --once`, `--task`): gone on purpose. */
 const oneShot = (w: Pick<WorkerView, "labels">): boolean => w.labels.includes(ONESHOT_LABEL);
@@ -287,6 +290,8 @@ export function standing(input: StandingInput): Standing {
 export const STANDING_MAX_HOURS = 14 * 24;
 /** How many finished tasks a summary looks at, newest first: on a board that finishes more in the span, the oldest of them are left out. */
 export const FINISHED_LIMIT = 100;
+/** How many threads, newest activity first, a summary reads for when each task last moved. */
+export const RECENT_LIMIT = 100;
 
 export interface ReadStandingOptions {
   now?: number;
@@ -304,7 +309,7 @@ export async function readStanding(b: Board, opts: ReadStandingOptions = {}): Pr
   const hours = Math.min(Math.max(opts.sinceHours ?? 24, 1 / 60), STANDING_MAX_HOURS);
   const [open, recent, finished, workers] = await Promise.all([
     listTasks(b, { state: "open", limit: 1000 }),
-    recentActivity(b, { limit: 100 }),
+    recentActivity(b, { limit: RECENT_LIMIT }),
     recentActivity(b, { states: ["done", "closed"], limit: FINISHED_LIMIT }),
     opts.workers ?? listWorkers(b, now),
   ]);
@@ -328,7 +333,7 @@ export function standingLines(s: Standing, opts: { max?: number } = {}): string[
     if (shown.length < tasks.length) lines.push(`  and ${tasks.length - shown.length} more`);
   };
   lines.push(s.needs_you.length ? `${plural(s.needs_you.length, "task")} wait${s.needs_you.length === 1 ? "s" : ""} for you:` : "Nothing waits for you.");
-  list(s.needs_you, (t) => `${ASK_VERB[t.ask!]}${t.requester ? ` from ${quote(t.requester)}` : ""}: ${quote(t.title)} (${t.id}; ${where(t)}; ${span(now - Date.parse(t.at))})${t.pr_url ? ` ${t.pr_url}` : ""}`);
+  list(s.needs_you, (t) => `${askLine(t.ask!, t.requester)}: ${quote(t.title)} (${t.id}; ${where(t)}; ${span(now - Date.parse(t.at))})${t.pr_url ? ` ${t.pr_url}` : ""}`);
   lines.push(s.under_way.length ? `${plural(s.under_way.length, "task")} under way:` : "Nothing is running.");
   list(s.under_way, (t) => `${quote(t.title)} (${t.id}; ${where(t)})${t.worker ? ` on ${said(t.worker)}` : ""}${t.reason ? `: ${t.reason}` : ""}`);
   if (s.queued) lines.push(`${plural(s.queued, "task")} queued.`);

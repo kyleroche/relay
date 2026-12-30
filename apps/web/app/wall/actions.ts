@@ -24,6 +24,7 @@ export async function showOnWallAction(id: string, mode: "replace" | "add"): Pro
     return { ok: false, message: e instanceof StageError ? e.message : "The wall could not be changed." };
   }
   revalidatePath("/wall");
+  revalidatePath("/hand");
   revalidatePath(`/assets/${id}`);
   return { ok: true };
 }
@@ -38,5 +39,6 @@ export async function clearWallAction(): Promise<WallResult> {
   }
   await clearWall(by);
   revalidatePath("/wall");
+  revalidatePath("/hand");
   return { ok: true };
 }

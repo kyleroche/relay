@@ -117,8 +117,7 @@ function Status({ s, pendingAssets, now }: { s: board.Standing; pendingAssets: n
               <li key={t.id}>
                 <p className="flex items-baseline gap-[0.6em] text-[0.9em]">
                   <span className="text-warn">
-                    {board.ASK_VERB[t.ask!]}
-                    {t.requester ? ` from ${t.requester}` : ""}
+                    {board.askLine(t.ask!, t.requester)}
                   </span>
                   <Where t={t} />
                   <span className="font-mono text-[0.8em] text-muted-foreground">{since(t.at, now)}</span>
