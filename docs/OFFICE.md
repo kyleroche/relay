@@ -104,6 +104,34 @@ opened through it, and one opened from a machine is settled from a machine (`doc
 the pages the board links to, `<site>/tasks/<id>` and `<site>/assets/<id>`. Nothing is installed on the tablet; add
 the site to its home screen if you want it to open like an app.
 
+### Keys
+
+The page has keys, so it works from a keyboard, and from a macro pad or any other device that sends keys to the
+page in front. Press `?` on the page for this list.
+
+| Key | What it does |
+| --- | --- |
+| `J` `K`, or the arrow keys | Next, previous in the list that has the focus |
+| `1` to `6` | Focus that item in the list |
+| `H` `L` | The task list, the wall's remote |
+| `G` | Top of the task list |
+| `Enter` | Open the focused task or asset |
+| `A` | Approve: merge, approve the plan, mark as read or approve outputs. Two presses |
+| `C` | Request changes: opens the note |
+| `R` | Release a held task or accept a request. Two presses |
+| `Q` `X` | Requeue, close: each opens its sheet |
+| `S` `D` | Show the focused asset on the wall alone, add it beside what is up |
+| `0` | Clear the wall |
+| `[` `]` | Previous, next asset |
+| `,` `.` | Previous, next asset, shown on the wall: bind these to a dial to flip through renders |
+| `Shift` + `1` to `6` | Show that asset on the wall alone |
+
+A key moves the focus or presses a button the focused card shows, and nothing else. So it can do nothing a tap
+could not: an approval still takes two presses and goes back by itself after a few seconds, anything that needs
+words still opens its sheet, and a task the site cannot settle still shows its command. Nothing is pressed
+unless a card visibly has the focus, a held key repeats only a move, and the keys are left alone while you type
+in a note. The press is yours: it acts as whoever is signed in to the page.
+
 ## Where were we?
 
 One command and one tool give the wall's summary as text:

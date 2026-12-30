@@ -37,7 +37,7 @@ export interface HandView extends HandTasks {
   staged: Asset[];
   /** Whether one more fits beside what is up, by the stored stage: an asset that is gone still holds its place. */
   canAdd: boolean;
-  /** The assets the remote offers; what is on the wall comes first. */
+  /** The assets the remote offers, in an order that showing one does not change; a staged asset the list would leave out is in front. */
   assets: Asset[];
   /** The library could not be read, which is not the same as holding nothing. */
   assetsProblem: boolean;
@@ -84,8 +84,10 @@ export async function handView(now: number = Date.now()): Promise<HandView> {
       ),
     )
   ).flatMap((a) => (a ? [a] : []));
-  // what is on the wall stays in reach of the remote, even when newer assets would push it off the list
-  const onWall = new Set(staged.map((a) => a.id));
-  const assets = [...staged, ...library.rows.filter((a) => !onWall.has(a.id))].slice(0, Math.max(HAND_ASSETS, staged.length));
+  // The list keeps its order whatever is shown, so stepping through it with the keys goes forward and not back to
+  // what was just put up. What is on the wall and not in the list is put in front, to stay in reach of the remote.
+  const listed = library.rows.slice(0, HAND_ASSETS);
+  const inList = new Set(listed.map((a) => a.id));
+  const assets = [...staged.filter((a) => !inList.has(a.id)), ...listed];
   return { ...tasks, staged, canAdd: stored.length > 0 && stored.length < STAGE_MAX, assets, assetsProblem: !library.ok };
 }

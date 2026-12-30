@@ -37,7 +37,7 @@ export function CloseAction({ taskId, state, pr, canWrite, size = "default" }: {
     <>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetTrigger asChild>
-          <Button size={size} variant="outline" disabled={!canWrite || pending}>
+          <Button size={size} variant="outline" data-hand-key="x" disabled={!canWrite || pending}>
             <XCircle className="size-3.5" aria-hidden="true" /> Close
           </Button>
         </SheetTrigger>

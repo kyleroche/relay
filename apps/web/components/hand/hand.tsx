@@ -6,15 +6,22 @@ import { AssetStatusBadge } from "@/components/assets/status-badge";
 import { TaskCard } from "@/components/board/board";
 import { DemoNotice } from "@/components/demo-notice";
 import { FleetProblems } from "@/components/fleet-problems";
+import { HandKeys } from "@/components/hand/hand-keys";
 import { ClearWallButton, StageButtons } from "@/components/hand/stage-buttons";
 import { siteSettles } from "@/lib/board";
 import type { HandView } from "@/lib/hand";
+import { HAND_LIST_ID } from "@/lib/hand-keys";
+import { cn } from "@/lib/utils";
 
 /**
  * relay on the device in your hand (DESIGN.md, "In hand"): one column of what waits for a person, in the order to act
  * on it, each task the board's own card with its decisions as large buttons; beside it (under it on a
- * narrow screen) the remote for the wall. The wall shows; this page decides.
+ * narrow screen) the remote for the wall. The wall shows; this page decides. `HandKeys` gives it keys, for a
+ * keyboard or a macro pad.
  */
+
+/** The ring on the card the keys have the focus on (components/hand/hand-keys.tsx). */
+const KEY_FOCUS = "[&>li]:outline-none [&>li:focus-visible]:ring-2 [&>li:focus-visible]:ring-ring";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -45,7 +52,7 @@ function WallRemote({ view }: { view: HandView }) {
           No assets yet. A task&apos;s outputs and uploads appear in <Link href="/assets" className="underline underline-offset-2">Assets</Link>.
         </p>
       ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-2">
+        <ul id={HAND_LIST_ID.assets} className={cn("grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-2", KEY_FOCUS)}>
           {view.assets.map((a) => (
             <li key={a.id} className="flex flex-col gap-2 rounded-md border bg-card p-2">
               <Link href={`/assets/${a.id}`} aria-label={`${a.title}, ${a.status}`} className="flex flex-1 flex-col gap-2 hover:text-primary">
@@ -106,7 +113,7 @@ export function Hand({ view, now, canWrite }: { view: HandView; now: number; can
           {view.waiting.length === 0 ? (
             !view.problem && <p className="mt-3 text-lg text-muted-foreground">Nothing waits for you.</p>
           ) : (
-            <ul className="mt-3 flex flex-col gap-3">
+            <ul id={HAND_LIST_ID.tasks} className={cn("mt-3 flex flex-col gap-3", KEY_FOCUS)}>
               {view.waiting.map(({ task, ask }) => (
                 <TaskCard key={task.id} t={task} now={now} workers={view.workers} canWrite={canWrite} settles={!view.reach || siteSettles(view.reach, task)} servedLanes={servedLanes} lead={board.askLine(ask, task.requester)} size="lg" />
               ))}
@@ -115,6 +122,7 @@ export function Hand({ view, now, canWrite }: { view: HandView; now: number; can
         </section>
         <WallRemote view={view} />
       </div>
+      <HandKeys />
     </>
   );
 }

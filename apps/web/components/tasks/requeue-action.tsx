@@ -42,7 +42,7 @@ export function RequeueAction({ taskId, lane, model, state, builtinLanes, served
     <>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetTrigger asChild>
-          <Button size={size} variant="outline" disabled={!canWrite || pending}>
+          <Button size={size} variant="outline" data-hand-key="q" disabled={!canWrite || pending}>
             <RotateCcw className="size-3.5" aria-hidden="true" /> Requeue
           </Button>
         </SheetTrigger>

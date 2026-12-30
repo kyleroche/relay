@@ -59,6 +59,7 @@ The page for the tablet or phone held while the wall is across the room (`docs/O
 - Side by side from `lg` (a tablet held sideways), stacked below it, with the intro's link jumping to the remote.
 - Nothing waiting is one sentence in large muted type, as on the wall. The watch's problems are `Alert`s above both parts, as on the Workers page.
 - Two-step buttons (approve, release, accept, grant) share `useArmed` (`components/tasks/use-armed.ts`): they disarm on blur and, because a tap gives a button no focus to lose, by themselves after 6 seconds. Their hints say "Press again", which is true of a mouse and a finger.
+- Keys (`components/hand/hand-keys.tsx`, the table in `lib/hand-keys.ts`): a key moves the focus between cards, shown as a `ring` on the card, or clicks the button on the focused card that carries its `data-hand-key`. It never calls an action itself, so a disabled button, the two-step arm and a sheet all behave as they do for a tap. `?` opens the list of keys in a panel at the bottom right; a line under the page says so on a device with a pointer. The asset list keeps its order when something is shown, so "next" goes forward.
 - No forms: every action here is a tap, and the ones that take words (a note with a send-back, a lane for a requeue) open the same sheets as on the board.
 
 ### Wall (`/wall`, `components/wall/wall.tsx`)
