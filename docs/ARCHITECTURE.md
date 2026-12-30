@@ -55,7 +55,9 @@ on paid credits only under that grant, within one cap ("Paid sandbox runs" below
    that makes a task in `work/<project>` with a `lane` label and a `relay-task@1` block that names the repository.
    `relay handoff` opens one from a session's work in progress, with the uncommitted work as its starting branch.
    relay makes it out of every worker's reach, runs the injection gate's deterministic pre-check, and either holds it
-   (`held`) or releases it: the task is `queued` (`waiting` while a task it needs is open).
+   (`held`) or releases it: the task is `queued` (`waiting` while a task it needs is open). A request, a task
+   opened for someone who is not an operator (`requester` in its block), is always held (`awaiting_accept`) until a
+   person who may decide releases it.
 2. A worker whose logins serve that lane, and that takes tasks from the task's owner, claims it: the board gives
    the oldest ready task to exactly one claimer, under a lease of at most 5 minutes that the job renews. The task
    is `running`. A claim the board ends (the lease ran out, the task was closed) aborts the lane's CLI, and the
@@ -73,7 +75,7 @@ on paid credits only under that grant, within one cap ("Paid sandbox runs" below
 4. The project's `before-pr` steps go over the change (`docs/STEPS.md`; steps are read from the repository's default
    branch, whatever base the task starts from). The result is committed as the machine's GitHub login, with
    `relay-agent` as co-author, the worker runs the profile's `verify` commands itself and reports each result, and
-   the branch is pushed; a PR opens, with `Closes #n` when the task's block names an issue in the
+   the branch is pushed; a PR opens, with `Closes #n` (`For #n` on a request) when the task's block names an issue in the
    same repository, and the lane's summary as a comment. The worker posts the summary, a `relay-run@1` block and
    the `relay-usage@1` blocks in the thread and holds the task for review, with the pull request's URL as the
    hold's reason (`review`). A lane that fails or changes nothing fails the task with the reason (`failed`). A
@@ -286,7 +288,13 @@ lead's route `POST /relay/wake` checks the signature in constant time, refuses a
 (`verifyLeadWake`), then validates the body with `parseLeadWake` (`apps/lead/README.md`, "Wake-ups"). `leadWakeOf` in `packages/core/src/board/site.ts` says which board events are
 such a wake-up. There is one session per relay project, and a redelivered event starts no second turn.
 
-The lead's behavior evals (`apps/lead/evals`) are written and have not been run against a model.
+People other than the owner reach the lead on a GitHub issue, through a GitHub App of the lead's own
+(`apps/lead/agent/channels/github.ts`): an owner, member or collaborator of the repository calls it by name, and the
+turn runs as that person with two tools. What they ask for becomes a request, which relay holds until the owner
+accepts it, so the lead is where other people ask and never where their ask is let through.
+
+The lead's behavior evals (`apps/lead/evals`) are written and have not been run against a model. Its GitHub door has
+not received a real delivery: the lead is not deployed.
 
 ## What relay deliberately does not do
 

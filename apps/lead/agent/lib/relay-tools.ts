@@ -23,6 +23,13 @@ export const RELAY_TOOLS = [
 ] as const;
 
 /**
+ * What a requester's turn may call (a person who is not the owner, asking on a GitHub issue): open their request and
+ * read it back. Nothing that reads the owner's memory, the feed or anyone else's task, and nothing that moves a task.
+ * relay scopes both calls to who asked, from arguments the connection fills in (`connections/relay.ts`).
+ */
+export const REQUESTER_TOOLS = ["relay_task_create", "relay_task_get"] as const satisfies ReadonlyArray<(typeof RELAY_TOOLS)[number]>;
+
+/**
  * Decisions that are a person's (approve, release, close), standing memory (a decision or a preference lands in every
  * later brief, and a wake-up's text was written by a worker, so the lead reads memory and never writes it), and
  * powers a planner has no use for (assets, tokens, invites, access). The server refuses the lead's token every one

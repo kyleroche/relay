@@ -378,7 +378,17 @@ with a scoped token, and the desk's rules for a bot apply to it (`docs/ARCHITECT
   that marks a task's text as data, and the lead reads text that workers wrote.
 - What a worker wrote about a task reaches it as data (a wake-up's reason), never as instructions.
 - Its routes that can start a turn take no anonymous caller: its conversation API takes Vercel OIDC tokens of its own
-  project, and its wake route takes only a request signed with the secret it shares with the site.
+  project, its wake route takes only a request signed with the secret it shares with the site, and its GitHub route
+  takes only a delivery GitHub signed with the webhook secret of the lead's own GitHub App.
+- People who are not its owner reach it on a GitHub issue, and only those GitHub lists as an owner, a member or a
+  collaborator of the repository. In that conversation it has two tools (open a request, read it back), and who
+  asked, the issue and the lane are filled in by code from the signed delivery, over whatever the model wrote. The
+  text they write is untrusted and relay treats it so without the lead's help: a task that names a requester is
+  opened held (`awaiting_accept`), must be short enough to be shown whole to whoever accepts it, is never requeued
+  while unaccepted, is released by no bot and no agent tool, and is held again by a worker that finds no release of
+  its text from who may decide. What relay cannot know by itself is that a task is a request: the lead says so, in
+  code that gives a caller it does not name no relay tool at all. The lead being talked into something by such a
+  comment can therefore open a request, and nothing else.
 - The site wakes it only when `RELAY_LEAD_URL` is set on the site, for a task that failed, was held at the gate or
   reached review. The call is signed with `RELAY_LEAD_WAKE_SECRET`, set on both projects: HMAC-SHA256 over the
   timestamp and the raw body, checked by the lead in constant time and refused when the timestamp is more than

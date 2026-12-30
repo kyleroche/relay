@@ -135,7 +135,7 @@ The board keeps each task's state; a hold says why in its `kind`. relay shows on
 | `queued` | ready | a worker may take it |
 | `running` | claimed | a worker holds it, until the lease its job keeps renewing |
 | `review` | blocked, `awaiting_review` or `awaiting_plan` | the pull request, the outputs, a report or a plan is there; a person approves or sends it back. The hold's reason is the pull request's URL, the word `report`, or for a plan the reply that carries it and its SHA-256 |
-| `held` | blocked, `gate` | the injection gate flagged the text |
+| `held` | blocked, `gate` or `awaiting_accept` | the injection gate flagged the text, or the task is a request (someone who is not an operator asked for it) that nobody has accepted yet. A release ends either |
 | `blocked` | blocked, any other kind | `awaiting_eval` while a step looks at the work (the reason names the step, its lane, its task and the pull request); the board's own hold on a task whose text someone else edited |
 | `done` | completed | merged, its outputs approved, its report read, or its plan approved and its tasks opened |
 | `failed` | failed | a worker gave up, with the reason; a requeue retries it |
@@ -482,6 +482,27 @@ a hosted relay posts it as `relay-site`, with who asked beside it). The task is
 `queued` again and that text is not graded a second time; text added to the thread afterwards changes the digest and
 is graded. `relay task requeue` on a held task lifts the hold without a release, so the next job grades the text
 again.
+
+### A request: accept it with a release
+
+A request is a task opened for someone who is not an operator of this relay, such as a collaborator who asked the
+lead on a GitHub issue (`apps/lead/README.md`, "Requests from other people"). Its `relay-task@1` block names them in
+`requester` (`github:<login>`), and relay opens it held with kind `awaiting_accept`, state `held`:
+`relay task get <id>` prints `asked by:`. Nothing runs it until a person who may decide has read the text and
+released it, with the same `relay task release <id>`, or **Accept request** on the task's page. Declining it is
+`relay task close <id> --reason "…"`, which also says why in a comment on the issue. The issue a request was made on
+is never closed by relay: its pull request says `For #n` where another task's says `Closes #n`.
+
+The differences from a gate hold are what keep the text from running unread. A request must fit in the task's own
+text (a longer one is refused, where another task's body would go to an attached `task.md` that the task's page does
+not show), and it brings no model, base branch or dependency. `relay task requeue` is refused on a request nobody
+accepted. No bot releases one, whatever its token's scopes, and neither does `relay_task_release` from an agent on
+the owner's own machine. A worker checks before it clones: a
+request without a release from who may decide, for the task's text as it stands, is held again (`requestAccepted`
+in `packages/core/src/board/tasks.ts`). A release covers the title, the body and the notes that were in the thread
+when it was given; an edit of the title or the body afterwards undoes it, and a note added afterwards is graded by
+the gate like any other text. A request is a request by the `requester` in its block, so the owner editing that
+block out of the text makes it a task of their own.
 
 ### What a job may run
 

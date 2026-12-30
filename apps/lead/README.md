@@ -4,6 +4,8 @@ The lead is the front door for asking relay for work in plain language. You say 
 
 It plans and decides and never does the work. It cannot approve, release or close a task, claim one, edit a repository, or write to relay's memory. Two things hold that, and the second does not depend on the lead: its own list of tools has none of those (`agent/lib/relay-tools.ts`), and relay's server refuses them to its token, which carries no scope that settles a task, releases one or writes memory ("Its token" below).
 
+It is also the door for other people. Someone who works on one of your repositories asks it on a GitHub issue, and what they ask for becomes a request: a task relay holds until you have read it and accepted it ("Requests from other people" below).
+
 It is an agent built on Vercel's [eve](https://eve.dev) framework, deployed as its own Vercel project. It reaches relay the way any bot does, through the site's MCP server at `<site>/mcp` with a scoped token (`docs/INTEGRATIONS.md`). On relay's board and in its feed, what it does shows under its token's name.
 
 ## The one part of relay that is not a subscription
@@ -25,6 +27,7 @@ Names only; `.env.example` lists them. Values live in the Vercel project's envir
 | `RELAY_SITE` | yes | The hosted relay's URL, such as `https://relay.example.com`. The lead connects to `<RELAY_SITE>/mcp`. |
 | `RELAY_TOKEN` | yes | The lead's bearer token for the site. See "Its token" below. |
 | `RELAY_LEAD_MODEL` | no | A Vercel AI Gateway model id. Default `openai/gpt-6-luna-fast`, which is eve's own default. Read when the app is built, so a new value takes a new deployment. |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_SLUG` | for requests from other people | A GitHub App of the lead's own: its id, its private key (PEM), the secret GitHub signs its webhooks with, and its slug, which is the name people call the lead by on an issue (`@<slug>`). Without the webhook secret every delivery is refused; without the slug the lead answers nobody. |
 | `RELAY_LEAD_WAKE_SECRET` | for wake-ups | A secret shared with the relay site, which signs each wake-up with it. At least 32 characters; `openssl rand -hex 32` makes one. Set the same value on the site's project. Without it, or with a shorter one, the wake route answers `503` to everyone. |
 
 No model provider key is needed on Vercel: a deployment reaches AI Gateway with its own project's OIDC token.
@@ -74,11 +77,38 @@ The lead is its own Vercel project on the same team as the relay site.
 
 `eve link` and `eve deploy` from `apps/lead` do the same from the CLI (`node_modules/eve/docs/guides/deployment/vercel.mdx`). This app depends on the workspace package `@relay/core`, so the deployment must be built from the repository, not from a copy of this directory alone.
 
+## Requests from other people
+
+Someone who works on a repository with you can ask the lead for a change without being an operator of your relay. They write `@<the app's slug>` on an issue in that repository, in the issue's own text or in a comment, and say what they want. The lead answers in the issue.
+
+What happens to the ask:
+
+1. The lead opens it as a **request**: a task that names who asked (`github:<login>`) and the issue. relay opens a request held. No worker can claim it.
+2. You see it on the board in the Held column as "A request from github:<login>", with the text a worker would be given, all of it: relay refuses a request too long to show whole. **Accept request** (or `relay task release <id>` on a machine) sends it to the queue; **Close** declines it, and relay says why in a comment on the issue.
+3. A worker does it on your subscription like any task. Its pull request says `For #<n>`, so GitHub shows it on the issue, merged or not. relay never closes the issue a request was made on, neither when you decline nor when you merge: it may be someone else's report, with more on it than this one ask.
+
+Who may ask: a person GitHub lists as the repository's owner, a collaborator on it, or a member of the organization that owns it (GitHub's `author_association`; a member counts whatever their access to this one repository). Anyone else is ignored, so a passer-by on a public repository starts no turn and no request. Only issues are answered, not pull requests or review threads.
+
+What holds this, in the order it would have to fail:
+
+- GitHub signs every delivery and eve checks the signature before any of the lead's code runs. The asker's login and their standing in the repository are GitHub's word, not the comment's.
+- In such a conversation the lead has two relay tools, open a request and read it back (`REQUESTER_TOOLS` in `agent/lib/relay-tools.ts`). No memory, no feed, no task list, nothing that moves a task. What it reads back is the requester's view: how the request stands, its pull request, why it ended. Not your thread, your usage or your workers.
+- Who asked, the issue and the lane are filled in by code on every call (`relayOffer` in `agent/lib/relay-offer.ts`), over whatever the model wrote. relay finds the project from the issue's repository and refuses an issue of any other. A caller the lead does not name gets no relay tool at all, so a door added later cannot pass for you by accident.
+- relay opens a task that names a requester held, refuses a model, a base branch or a dependency on it, refuses to requeue it, and lets no token and no agent tool release it: accepting is a signed-in person's on the task's page, or yours with `relay task release`. This is relay's server, not the lead.
+- A worker checks again before it clones anything: a request with no release of its text from someone it believes is held again.
+
+What relay relies on the lead for is one thing: saying that a task is a request. The lead has one token for your turns and for theirs, so that rests on the code above, which `test/lib.test.ts` runs for each kind of caller.
+
+Every ask through GitHub is held, yours included. Label an issue `agent:<lane>` when you want your own to run without the stop (`docs/WORKERS.md`).
+
+To set it up: create a GitHub App for the lead (not relay's own App, whose webhook goes to the site). Webhook URL `https://<lead>/eve/v1/github` with a secret; repository permission **Issues: Read and write**; subscribe to **Issues** and **Issue comment**. Install it on the repositories relay works in, set the four variables above on the lead's project, and redeploy. Upgrade your workers first (`npm install -g @kyleroche/relay` on each, or `relay work container update --yes`): a worker from before requests existed does not check for the owner's release. Each answered comment is a model call billed to the lead's project, and the lead has no rate limit of its own, so set a budget for the project in AI Gateway.
+
 ## Talking to it
 
 - From a machine linked to the lead's Vercel project: `pnpm exec eve remote connect --url https://<lead>`. The conversation API (`/eve/v1/*`) takes Vercel OIDC tokens of the lead's own project.
 - Locally: `pnpm --filter @relay/lead dev` with `RELAY_SITE` and `RELAY_TOKEN` in `apps/lead/.env.local`. To wake a local lead, put `RELAY_LEAD_WAKE_SECRET` there as well: the wake route has no development bypass.
 - To let another agent or deployment talk to it, add an authenticator for that caller in `agent/channels/eve.ts`. There is no anonymous access.
+- On GitHub, for people who are not you: "Requests from other people" above.
 
 ## Wake-ups
 
