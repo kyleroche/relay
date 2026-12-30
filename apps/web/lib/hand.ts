@@ -13,7 +13,7 @@ import { getAsset, getAssets } from "./data.ts";
 import type { Asset } from "./types.ts";
 import { readStage } from "./wall.ts";
 
-/** How many assets the wall's remote offers: the ones that wait for a review, then the newest. */
+/** How many assets the wall's remote lists: the ones that wait for a review, then the newest. Up to four more are in front of them when the wall shows assets that are not among these. */
 export const HAND_ASSETS = 12;
 
 export interface HandTasks {

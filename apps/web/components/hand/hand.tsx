@@ -20,8 +20,11 @@ import { cn } from "@/lib/utils";
  * keyboard or a macro pad.
  */
 
-/** The ring on the card the keys have the focus on (components/hand/hand-keys.tsx). */
-const KEY_FOCUS = "[&>li]:outline-none [&>li:focus-visible]:ring-2 [&>li:focus-visible]:ring-ring";
+/**
+ * The ring on the card that has the focus, itself or through a button inside it: the card the keys act on
+ * (components/hand/hand-keys.tsx), so the ring and the target are one thing.
+ */
+const KEY_FOCUS = "[&>li]:scroll-my-20 [&>li]:outline-hidden [&>li:focus-within]:ring-2 [&>li:focus-within]:ring-ring";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

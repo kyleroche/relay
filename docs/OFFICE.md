@@ -107,7 +107,8 @@ the site to its home screen if you want it to open like an app.
 ### Keys
 
 The page has keys, so it works from a keyboard, and from a macro pad or any other device that sends keys to the
-page in front. Press `?` on the page for this list.
+page in front. Press `?` on the page for this list. "Turn the keys off" under the page stops it listening, and the
+browser remembers that.
 
 | Key | What it does |
 | --- | --- |
@@ -125,12 +126,27 @@ page in front. Press `?` on the page for this list.
 | `[` `]` | Previous, next asset |
 | `,` `.` | Previous, next asset, shown on the wall: bind these to a dial to flip through renders |
 | `Shift` + `1` to `6` | Show that asset on the wall alone |
+| `?` | Show or hide the list of keys |
 
-A key moves the focus or presses a button the focused card shows, and nothing else. So it can do nothing a tap
-could not: an approval still takes two presses and goes back by itself after a few seconds, anything that needs
-words still opens its sheet, and a task the site cannot settle still shows its command. Nothing is pressed
-unless a card visibly has the focus, a held key repeats only a move, and the keys are left alone while you type
-in a note. The press is yours: it acts as whoever is signed in to the page.
+What a key can do is narrow on purpose:
+
+- **It moves the focus or clicks a button the page shows.** For a decision that is a button on the card with the
+  ring around it. The wall's own keys (`0`, `,` `.` and `Shift` with a digit) click the remote's Clear wall and Show
+  without a card being focused first. No key reaches an action any other way, so a disabled button stays disabled
+  and a task the site cannot settle still shows its command.
+- **A decision takes two presses of the key.** The first arms the button, which then says what the second will do.
+  It goes back when the focus moves to another card and by itself after a few seconds. Presses less than a quarter
+  of a second apart count as one, so press twice, not a double tap.
+- **One press, one action.** A key held down repeats only a move through a list. A key counts again once it has
+  come up.
+- **Words still take a sheet.** Send-back, requeue and close open theirs; the keys are left alone while a sheet or
+  a menu is open or you type in a field.
+- **`Enter` on a button or link that has the focus presses it**, as on any page. It opens the task only when the
+  card itself has the focus.
+
+Letters and punctuation are matched by the character typed, so they follow the keyboard's layout. On a layout
+where a digit takes `Shift`, the digit moves the focus and the show-by-slot keys are not available. The press is
+yours: it acts as whoever is signed in to the page.
 
 ## Where were we?
 

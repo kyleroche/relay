@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { approveTaskAction, requestChangesAction, type TaskActionResult } from "@/app/tasks/actions";
-import { useArmed } from "@/components/tasks/use-armed";
+import { noRepeat, useArmed } from "@/components/tasks/use-armed";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { approveCopy, type ReviewKind } from "@/lib/review";
@@ -62,7 +62,7 @@ export function ReviewActions({ taskId, pr, kind, canWrite, size = "default" }: 
   const outcome = result && !open ? result : null;
   return (
     <>
-      <Button size={size} data-hand-key="a" onClick={approve} disabled={disabled} onBlur={disarm} aria-label={confirm ? `Confirm: ${copy.armed}` : copy.label}>
+      <Button size={size} data-hand-key="a" onClick={approve} disabled={disabled} onBlur={disarm} onKeyDown={noRepeat} aria-label={confirm ? `Confirm: ${copy.armed}` : copy.label}>
         <Icon className="size-3.5" aria-hidden="true" />
         {pending && confirm ? copy.pending : confirm ? copy.armed : copy.label}
       </Button>
