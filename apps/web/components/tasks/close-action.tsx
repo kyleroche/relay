@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
  * core call as `relay_task_close`, `POST /api/v1/tasks/{id}/close` and `relay task close`. Renders into the parent's
  * flex-wrap row beside Requeue; its outcome takes a full-width line under them.
  */
-export function CloseAction({ taskId, state, pr, canWrite, size = "default" }: { taskId: string; state: string; pr: number | null; canWrite: boolean; size?: "default" | "sm" }) {
+export function CloseAction({ taskId, state, pr, canWrite, size = "default" }: { taskId: string; state: string; pr: number | null; canWrite: boolean; size?: "default" | "sm" | "lg" }) {
   const router = useRouter();
   const [result, setResult] = useState<TaskActionResult | null>(null);
   const [open, setOpen] = useState(false);

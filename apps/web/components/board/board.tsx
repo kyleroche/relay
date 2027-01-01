@@ -72,12 +72,18 @@ function Why({ t }: { t: Task }) {
   return null;
 }
 
-function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: Task; now: number; workers: readonly board.WorkerView[]; canWrite: boolean; settles: boolean; servedLanes: readonly string[]; cloud?: CloudView }) {
+/**
+ * One task as a card with its decisions. The board draws it small in a column; the page for the device in hand
+ * (`/hand`) draws the same card with `lead`, what the task asks of a person, above the title, and with `size="lg"`:
+ * a larger title and 40px buttons, for a finger.
+ */
+export function TaskCard({ t, now, workers, canWrite, settles, servedLanes, cloud, lead, size = "sm" }: { t: Task; now: number; workers: readonly board.WorkerView[]; canWrite: boolean; settles: boolean; servedLanes: readonly string[]; cloud?: CloudView; lead?: string; size?: "sm" | "lg" }) {
   const can = decisionsFor(t);
   const worker = board.workerOfClaim(workers, t.claim);
   return (
-    <li className="rounded-md border bg-card p-3 text-sm">
-      <Link href={taskPagePath(t.id)} className="line-clamp-2 font-medium leading-snug hover:text-primary">
+    <li className={cn("rounded-md border bg-card text-sm", size === "sm" ? "p-3" : "p-4")}>
+      {lead && <p className="mb-1 text-xs font-medium text-warn">{lead}</p>}
+      <Link href={taskPagePath(t.id)} className={cn("line-clamp-2 font-medium leading-snug hover:text-primary", size !== "sm" && "text-base")}>
         {t.title || t.id}
       </Link>
       <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -117,11 +123,11 @@ function Card({ t, now, workers, canWrite, settles, servedLanes, cloud }: { t: T
         </div>
       )}
       {(can.review || can.release || can.requeue || can.close) && settles && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t pt-2.5">
-          {can.review && <ReviewActions taskId={t.id} pr={t.pr?.number ?? null} kind={reviewKind(t)} canWrite={canWrite} size="sm" />}
-          {can.release && <ReleaseAction taskId={t.id} canWrite={canWrite} request={isOpenRequest(t)} size="sm" />}
-          {can.requeue && <RequeueAction taskId={t.id} lane={t.lane} model={t.model} state={t.state} builtinLanes={BUILTIN_LANES} servedLanes={servedLanes} canWrite={canWrite} size="sm" />}
-          {can.close && <CloseAction taskId={t.id} state={t.state} pr={t.pr?.number ?? null} canWrite={canWrite} size="sm" />}
+        <div className={cn("flex flex-wrap items-center border-t", size === "sm" ? "mt-2.5 gap-1.5 pt-2.5" : "mt-3 gap-2 pt-3")}>
+          {can.review && <ReviewActions taskId={t.id} pr={t.pr?.number ?? null} kind={reviewKind(t)} canWrite={canWrite} size={size} />}
+          {can.release && <ReleaseAction taskId={t.id} canWrite={canWrite} request={isOpenRequest(t)} size={size} />}
+          {can.requeue && <RequeueAction taskId={t.id} lane={t.lane} model={t.model} state={t.state} builtinLanes={BUILTIN_LANES} servedLanes={servedLanes} canWrite={canWrite} size={size} />}
+          {can.close && <CloseAction taskId={t.id} state={t.state} pr={t.pr?.number ?? null} canWrite={canWrite} size={size} />}
         </div>
       )}
     </li>
@@ -154,7 +160,7 @@ export function Board({ tasks, workers, now, canWrite, reach, all, project, clou
             ) : (
               <ul className="flex flex-col gap-2 px-2 pb-2">
                 {shown.map((t) => (
-                  <Card key={t.id} t={t} now={now} workers={workers} canWrite={canWrite} settles={!reach || siteSettles(reach, t)} servedLanes={servedLanes} cloud={cloud?.get(t.id)} />
+                  <TaskCard key={t.id} t={t} now={now} workers={workers} canWrite={canWrite} settles={!reach || siteSettles(reach, t)} servedLanes={servedLanes} cloud={cloud?.get(t.id)} />
                 ))}
               </ul>
             )}

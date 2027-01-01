@@ -18,7 +18,7 @@
 Three places, three jobs. Keep them that way when adding a page.
 
 - Primary nav (`components/shell/nav.tsx`): the objects a viewer looks at daily. Signed in: Board (`/`, with Feed and History as its second and third tabs at `/feed` and `/history`), Projects, Assets, Usage. A column that overflows opens in place ("Show N more"); Done holds the newest ten and ends in a link to History, the archive of every task newest first with state and project pills and "Older" paging (`components/board/history-page.tsx`); `/tasks` redirects to the board, and a task's page is `/tasks/<id>` (the ID the board gave it) with "Board" as its breadcrumb. Anonymous: Overview (`/`), Docs, with Sign in on the right. Five short labels fit one row at 375px; the nav wraps, never scrolls.
-- Avatar menu (`components/shell/viewer-menu.tsx`): the viewer and what they configure once. Login (with "demo" in mock mode), then Workers, Wall (`/wall`), Access (`/access`), GitHub App (`/setup/github`), the theme as System / Light / Dark, then Overview (`/info`), Docs, Sign out. Anonymous visitors have no avatar; their theme control is in the footer.
+- Avatar menu (`components/shell/viewer-menu.tsx`): the viewer and what they configure once. Login (with "demo" in mock mode), then Workers, In hand (`/hand`), Wall (`/wall`), Access (`/access`), GitHub App (`/setup/github`), the theme as System / Light / Dark, then Overview (`/info`), Docs, Sign out. Anonymous visitors have no avatar; their theme control is in the footer.
 - Footer (`components/shell/site-footer.tsx`): the public and reference pages, in this order: Overview · Docs · API · OpenAPI · llms.txt · About · Contact · Privacy · Source.
 
 The header is one row at `lg` and up (brand · nav · meters · avatar) and two rows below (brand · meter pill · avatar, then the nav), under 110px of chrome on a phone. The three plan meters show as bars at `lg` and collapse to one pill (the highest percentage, in its tone, the three windows in a tooltip) below; both link to `/usage`. The landing is "Overview" wherever it is named; its path stays `/info` for signed-in viewers and `/` for everyone else.
@@ -49,6 +49,17 @@ What it shows: every task on the team's Vercel Board as a card in the column of 
 **The project filter.** One quiet row of pills under the description (`components/board/project-filter.tsx`): "All" first, then every project slug in mono, the current one in the primary tone, drawn only when there is more than one project. Each pill is a link to `/?project=<slug>` so the filter lives in the URL and survives the refresh and the "Show N more" links; "All" is `/`. A filtered board reads that project's queue only. A `lane`, `actor` or `kind` in the query string still lands on `/feed` with its filters (`lib/home-query.ts`). The "waiting on you" asset count follows the filter.
 
 The feed (`/feed`) is the second tab: the same filters and keyboard as before, the "waiting on you" number linking back to the board. Nothing animates on the board: a state change is a card moving to another column on the next refresh, which is the one motion that means something (item 9 above).
+
+### In hand (`/hand`, `components/hand/hand.tsx`)
+
+The page for the tablet or phone held while the wall is across the room (`docs/OFFICE.md`). The wall shows; this page decides. It keeps the site's header, since from here you go on to a task or an asset.
+
+- **Waiting for you** is one column in the order to act (core's `standing`: requests, holds, reviews, then what failed or is blocked). Each row is the board's own card (`TaskCard` in `components/board/board.tsx`) with two differences: a first line in the warn tone that says what the task asks, in the wall's words (`board.askLine`), and `size="lg"`: a larger title and 40px buttons, for a finger. Do not write a second card or a second set of actions for this page; a rule added to the board's card must hold here.
+- **Wall** is the remote: one line that says what is up, `Clear wall` beside it while something is, then tiles of assets (thumbnail, title, the "needs review" badge) with `Show` as the default button and `Add` as `outline`, shown only while something is up and there is room. A staged tile says "On the wall" in the ok tone in place of its buttons. Two tiles across beside the list from `lg`; under the list, four across on a tablet held upright and two on a phone. The remote's buttons are `lg` too.
+- Side by side from `lg` (a tablet held sideways), stacked below it, with the intro's link jumping to the remote.
+- Nothing waiting is one sentence in large muted type, as on the wall. The watch's problems are `Alert`s above both parts, as on the Workers page.
+- Two-step buttons (approve, release, accept, grant) share `useArmed` (`components/tasks/use-armed.ts`): they disarm on blur and, because a tap gives a button no focus to lose, by themselves after 6 seconds. Their hints say "Press again", which is true of a mouse and a finger.
+- No forms: every action here is a tap, and the ones that take words (a note with a send-back, a lane for a requeue) open the same sheets as on the board.
 
 ### Wall (`/wall`, `components/wall/wall.tsx`)
 

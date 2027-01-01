@@ -26,12 +26,12 @@ export interface ApproveCopy {
 export function approveCopy(kind: ReviewKind, pr: number | null): ApproveCopy {
   switch (kind) {
     case "pr":
-      return { label: "Approve and merge", armed: `Merge #${pr} now`, hint: "Click again to squash-merge; the branch is deleted afterwards.", pending: "Merging…", done: "Approved.", sendBack: `Your note goes in the task's thread and as a comment on pull request #${pr}, and the task goes back to the queue: the next run reads the whole thread and pushes to the same pull request.` };
+      return { label: "Approve and merge", armed: `Merge #${pr} now`, hint: "Press again to squash-merge; the branch is deleted afterwards.", pending: "Merging…", done: "Approved.", sendBack: `Your note goes in the task's thread and as a comment on pull request #${pr}, and the task goes back to the queue: the next run reads the whole thread and pushes to the same pull request.` };
     case "plan":
-      return { label: "Approve plan", armed: "Open its tasks now", hint: "Click again to open the plan's tasks, each waiting for what it needs. Nothing was opened yet.", pending: "Opening…", done: "Plan approved.", sendBack: "Your note goes in the task's thread and the task goes back to the queue to be planned again: the next run reads the whole thread and proposes a new plan. Nothing of this plan was opened." };
+      return { label: "Approve plan", armed: "Open its tasks now", hint: "Press again to open the plan's tasks, each waiting for what it needs. Nothing was opened yet.", pending: "Opening…", done: "Plan approved.", sendBack: "Your note goes in the task's thread and the task goes back to the queue to be planned again: the next run reads the whole thread and proposes a new plan. Nothing of this plan was opened." };
     case "report":
-      return { label: "Mark as read", armed: "Mark as read now", hint: "Click again to complete the task. There is no pull request: the report in the thread is the deliverable.", pending: "Completing…", done: "Marked as read.", sendBack: "Your note goes in the task's thread and the task goes back to the queue: the next run reads the whole thread and writes the report again." };
+      return { label: "Mark as read", armed: "Mark as read now", hint: "Press again to complete the task. There is no pull request: the report in the thread is the deliverable.", pending: "Completing…", done: "Marked as read.", sendBack: "Your note goes in the task's thread and the task goes back to the queue: the next run reads the whole thread and writes the report again." };
     case "outputs":
-      return { label: "Approve outputs", armed: "Approve now", hint: "Click again to accept the outputs and complete the task.", pending: "Approving…", done: "Outputs approved.", sendBack: "Your note goes in the task's thread, and the task goes back to the queue: the next run reads the whole thread." };
+      return { label: "Approve outputs", armed: "Approve now", hint: "Press again to accept the outputs and complete the task.", pending: "Approving…", done: "Outputs approved.", sendBack: "Your note goes in the task's thread, and the task goes back to the queue: the next run reads the whole thread." };
   }
 }

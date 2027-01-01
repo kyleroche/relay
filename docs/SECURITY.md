@@ -496,7 +496,7 @@ answer `401` as `application/problem+json` with a `WWW-Authenticate: Bearer` cha
 
 | Session required | |
 |---|---|
-| `/feed`, `/tasks/*`, `/projects`, `/projects/*`, `/usage`, `/workers`, `/assets`, `/assets/*`, `/access` (the Access page; `/tokens` redirects to it), `/wall` | the app pages (and the board, which is what `/` shows a signed-in viewer); `/wall` is the same data for a screen across the room, with nothing to click, and `/api/wall` is the one value it polls |
+| `/feed`, `/tasks/*`, `/projects`, `/projects/*`, `/usage`, `/workers`, `/assets`, `/assets/*`, `/access` (the Access page; `/tokens` redirects to it), `/wall`, `/hand` | the app pages (and the board, which is what `/` shows a signed-in viewer); `/wall` is the same data for a screen across the room, with nothing to click, and `/api/wall` is the one value it polls |
 | `/activate`, `/setup/*` | approving a device code; the GitHub App setup |
 | `/api/feed`, `/api/meters`, `/api/assets/mock/*` | the pages' internal routes |
 | `/api/v1/*` without a bearer (and anonymous writes even with `RELAY_PUBLIC_READ=1`) | the signed-in viewer's scopes apply |

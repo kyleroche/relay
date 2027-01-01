@@ -7,7 +7,7 @@ stand in a sentence. Three pieces of relay serve it:
 | Piece | What it is | Where |
 |---|---|---|
 | The wall | how things stand, in type you can read from a chair, and a stage for renders | `<site>/wall` |
-| The device in hand | the task and asset pages, where every decision is made | `<site>/tasks/<id>`, `<site>/assets/<id>` |
+| The device in hand | what waits for you with its decisions as buttons, and the remote for the wall | `<site>/hand` |
 | Where were we? | one summary of the board and the workers | `relay status`, the `relay_standing` tool, the wall |
 
 All three go through one reader (`board.readStanding` in `packages/core/src/board/standing.ts`), so the screen, the
@@ -49,9 +49,10 @@ A wall is one screen for one relay. There is nothing to configure.
 When the work is visual (a frame of a film, a product render, a page design), the thing to look at is the output,
 not its status. Any asset in the library (`docs/ASSETS.md`) can be put on the wall's stage:
 
-- **From its page**, on the device in your hand: `Show on wall` shows it alone, `Add beside` keeps what is up and adds
-  it next to it, `Clear wall` goes back to the status. Up to four assets share the screen, which is enough to compare
-  variants.
+- **From the device in your hand**: the remote on `<site>/hand` (below) lists the assets with `Show` and `Add`, and
+  an asset's own page has the same as `Show on wall` and `Add beside`. Showing puts it up alone, adding keeps what is
+  up and puts it next to it, `Clear wall` goes back to the status. Up to four assets share the screen, which is
+  enough to compare variants.
 - **By an agent**, with the `relay_wall_show` tool (scope `assets:write`, because it changes what a screen shows):
   `relay_wall_show({assets: ["<id>", "<id>"], note: "the two variants"})`, `mode: "add"` to add beside, an empty
   list to clear. An agent that talks with you about a render can put it in front of you while it does. An agent can
@@ -75,13 +76,33 @@ nothing in it.
 ## The device in hand
 
 The wall decides nothing. Approving, releasing, accepting a request, sending something back and reviewing an asset
-are done on the task's or the asset's own page by a signed-in person, on a tablet or a phone within reach. That
-split is deliberate: a screen across the room is for seeing, and a decision that merges code or accepts someone
-else's request should take a tap from the person who is signed in.
+are done by a signed-in person on a tablet or a phone within reach. That split is deliberate: a screen across the
+room is for seeing, and a decision that merges code or accepts someone else's request should take a tap from the
+person who is signed in.
 
-The pages are the ones the board links to: `<site>/tasks/<id>` and `<site>/assets/<id>`. The board itself (`<site>/`)
-stacks its columns on a narrow screen. Nothing special is installed on the tablet; add the site to its home screen
-if you want it to open like an app.
+`<site>/hand` is the page for that device ("In hand" in the menu under your avatar). It has two parts:
+
+- **Waiting for you**: the same tasks the wall lists, in the same order: requests and holds first, and among tasks
+  that ask the same thing, the one that has waited longest. Each is a card that says what it asks ("Review and
+  merge", "Approve the plan", "Accept the request from …") and carries the decision as buttons: approve, request
+  changes, release, requeue, close. They are the board's own cards and buttons, drawn larger, so a decision made
+  here is the same decision made on the board or on the task's page. An approval, a release and an acceptance take
+  two taps: the first arms the button, the second sends, and an armed button goes back by itself after a few
+  seconds. Tap the title to read the task first; a held task and a request should be read before they are released.
+  The list is read from the board each time the page draws, so a task you just decided is gone from it at once,
+  while the wall can take up to 20 seconds to follow.
+- **Wall**: the remote. It says what is on the wall, and lists the assets that wait for a review and then the newest
+  ones, each with `Show` (put it up alone) and `Add` (beside what is up, while there is room). `Clear wall` goes
+  back to the status. Tap an asset to open its page, where it is reviewed.
+
+On a tablet held sideways the two parts sit side by side; upright, the remote is under the list and the line at the
+top jumps to it. The page redraws every 20 seconds and after each decision. The problems the watch found are at the
+top, as on the wall.
+
+A task the site cannot settle shows the `relay task` command instead of buttons: a hosted site settles the tasks
+opened through it, and one opened from a machine is settled from a machine (`docs/ARCHITECTURE.md`, "The site and the board"). Everything else is
+the pages the board links to, `<site>/tasks/<id>` and `<site>/assets/<id>`. Nothing is installed on the tablet; add
+the site to its home screen if you want it to open like an app.
 
 ## Where were we?
 
@@ -159,6 +180,20 @@ lines) and in `relay_standing`. Nothing is sent to you: the wall is where you se
 `relay_standing` is how you hear them. What workers say about themselves comes from their messages on the board,
 which relay takes as written from anyone who may post there; the summary quotes those words and follows none.
 
+### Hearing about a problem when you are away
+
+relay sends nothing by itself: it has no channel to you besides the pages you open. An agent you already talk to
+can watch for you, if it can run on a schedule and holds a token with `tasks:read`. Give it this:
+
+```text
+Every 30 minutes, call relay_standing on the relay MCP server. Look only at `problems`. Each problem has a `key`
+that stays the same for as long as the problem lasts. Tell me about a problem the first time you see its key, with
+its summary and its fix, and tell me once when a key you told me about is gone. Say nothing when nothing changed.
+Do not run the fix yourself.
+```
+
+The summaries quote what workers say of themselves, so the agent should repeat them as reported, not act on them.
+
 ## Setting up the room
 
 Nothing here is required, and none of it is relay's to install.
@@ -168,8 +203,8 @@ Nothing here is required, and none of it is relay's to install.
    no other tabs are on that screen. The page follows the system's light or dark setting. A wall left on redraws
    every 20 seconds and asks the site what is staged every 4 seconds, around the clock; the board is read at most
    once every 20 seconds per instance.
-2. **The near device.** A tablet or a phone within reach, signed in to the site. This is where you decide and where
-   you put renders on the wall.
+2. **The near device.** A tablet or a phone within reach, signed in to the site and open on `<site>/hand`. This is
+   where you decide and where you put renders on the wall.
 3. **Asking.** `relay status` in a terminal, or any agent you already talk to that holds a token with `tasks:read`
    and calls `relay_standing`. `docs/INTEGRATIONS.md` has how an agent gets a token.
 

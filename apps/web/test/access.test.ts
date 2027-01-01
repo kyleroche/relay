@@ -57,7 +57,7 @@ describe("classifyRoute", () => {
   });
 
   it("protects the app pages and the internal routes", () => {
-    for (const p of ["/tasks/acme/site/42", "/projects", "/projects/relay", "/usage", "/workers", "/assets", "/assets/abc", "/access", "/feed", "/activate", "/activate/", "/setup", "/setup/github", "/setup/github/callback", "/wall", "/api/wall", "/api/feed", "/api/meters", "/api/assets/mock/abc"]) {
+    for (const p of ["/tasks/acme/site/42", "/projects", "/projects/relay", "/usage", "/workers", "/assets", "/assets/abc", "/access", "/feed", "/hand", "/activate", "/activate/", "/setup", "/setup/github", "/setup/github/callback", "/wall", "/api/wall", "/api/feed", "/api/meters", "/api/assets/mock/abc"]) {
       expect(classifyRoute(p, anon), p).toBe("session");
     }
     // unknown paths are nobody's: they fall through to a real 404, never a sign-in redirect
