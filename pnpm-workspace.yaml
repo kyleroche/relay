@@ -9,7 +9,14 @@ overrides:
 # build scripts pnpm may run (pnpm 12 blocks the rest); esbuild downloads its binary in postinstall
 allowBuilds:
   esbuild: true
-# what a dependency may do besides run (pnpm 12.28): the ai package ships agent skills, which nothing here installs
+# what a dependency may do besides run (pnpm 12.28): the ai and eve packages ship agent skills, which nothing here
+# installs
 permissions:
   ai:
     skills: false
+  eve:
+    skills: false
+# eve 1.34.1 is the fix for the advisories of 2027-01-01 (GHSA-m5vp-q3xq-jp2r and three more) and was taken the day
+# it was published, inside pnpm's release-age wait. Remove this entry at the next eve upgrade.
+minimumReleaseAgeExclude:
+  - eve@1.34.1
