@@ -18,7 +18,7 @@ import { BoardError, type Board, type ClaimedTask } from "@vercel/board";
 import { describeBoardError, type BoardSession } from "../board/client.ts";
 import { ANY_LANE, LABEL, WORK_SUBTREE, workerProfile } from "../board/mapping.ts";
 import { ensureSchemas } from "../board/schemas.ts";
-import { registerWorker, type WorkerRegistration } from "../board/workers.ts";
+import { ONESHOT_LABEL, registerWorker, type WorkerRegistration } from "../board/workers.ts";
 import { relayHome } from "../hooks/cache.ts";
 import { readMeterFiles, type MeterReading } from "../meters.ts";
 import { isCodeLane } from "../tasks/lanes.ts";
@@ -97,7 +97,7 @@ export async function runWorker(opts: WorkerLoopOptions): Promise<WorkerLoopResu
   const heartbeatMs = Math.max(1, opts.heartbeatMs ?? HEARTBEAT_MS);
   const retryMs = Math.max(1, opts.retryMs ?? RETRY_MS);
   const lanes = opts.lanes;
-  const info = { name: opts.name, host: opts.host, lanes, labels: opts.labels ?? [], version: opts.version };
+  const info = { name: opts.name, host: opts.host, lanes, labels: [...(opts.labels ?? []), ...(opts.once || opts.only ? [ONESHOT_LABEL] : [])], version: opts.version };
   const run = opts.runJob ?? runJob;
   const readMeters = opts.meters ?? (() => readMeterFiles(relayHome()));
   /** Never let a bad meter file cost a sign of life. */

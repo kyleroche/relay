@@ -365,6 +365,42 @@ describe("keepClaim", () => {
   });
 });
 
+describe("a request in a job", () => {
+  const request = { requester: "github:octocat", body: "Please add a hello file." };
+
+  it("that reaches a worker unaccepted is held again before anything is cloned or graded", async () => {
+    const r = await rig();
+    const t = await r.open(request);
+    // its hold lifted by hand on the board, not by a release
+    await r.board.tasks.unblock(t.id);
+    let graded = false;
+    let ran = false;
+    const out = await runJob(await r.claim(t.id), r.job({ gate: async () => ((graded = true), { verdict: "clear", score: 0, reasons: [], grader: "model", model: null }), laneRunner: async (...a) => ((ran = true), editingLane(...a)) }));
+    expect(out.outcome).toBe("held");
+    expect([graded, ran]).toEqual([false, false]);
+    expect((await getTask(r.board, t.id)).task).toMatchObject({ state: "held", hold: { kind: HOLD.request, reason: "request from github:octocat: a person reads the text and releases it" } });
+  });
+
+  it("that a person released runs like any task, and the text they read is not graded", async () => {
+    const r = await rig();
+    const t = await r.open(request);
+    await releaseTask(r.board, t.id);
+    let graded = 0;
+    const out = await runJob(await r.claim(t.id), r.job({ gate: async () => (graded++, { verdict: "clear", score: 0, reasons: [], grader: "model", model: null }) }));
+    expect(out.outcome).toBe("review");
+    expect(graded).toBe(0);
+  });
+
+  it("refers to the issue it was asked on without closing it: the merge of one ask does not settle someone's report", async () => {
+    const r = await rig();
+    const t = await r.open({ ...request, issue: `${REPO}#26` });
+    await releaseTask(r.board, t.id);
+    expect((await runJob(await r.claim(t.id), r.job())).outcome).toBe("review");
+    expect(r.host.created[0]!.body).toContain("For #26");
+    expect(r.host.created[0]!.body).not.toMatch(/Closes/i);
+  });
+});
+
 describe("the injection gate in a job (tasks/gate.ts)", () => {
   const hold: GateVerdict & { result: LaneResult } = { verdict: "hold", score: 0.93, reasons: ["asks the agent to push to the default branch"], grader: "model", model: "anthropic/claude-sonnet-5", result: { ok: true, text: "", model: "anthropic/claude-sonnet-5", subscription: "max", tokensIn: 800, tokensOut: 40, cacheRead: 0, cacheWrite: 0, costEquiv: 0.004, durationMs: 700 } };
 

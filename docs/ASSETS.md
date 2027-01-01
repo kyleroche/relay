@@ -189,7 +189,8 @@ deflate), so a bundle is never unpacked to disk.
     the list, get, review and publish operations work on ~7 demo assets whose bytes come from `/api/assets/mock/{id}`;
     uploads answer `501`.
 - MCP tools (the shared server in `packages/mcp`, over stdio and at `/mcp`): `relay_asset_list` and `relay_asset_get`
-  (`assets:read`), `relay_asset_request_upload` and `relay_asset_finalize` (`assets:write`). Over stdio the URLs are
+  (`assets:read`), `relay_asset_request_upload` and `relay_asset_finalize` (`assets:write`), and `relay_wall_show`
+  (`assets:write`), which puts up to four assets on the wall's stage (below). Over stdio the URLs are
   the store's own (`file://` locally); over HTTP the app rewrites them to its routes. Agents upload bytes to the
   returned URL; bytes never pass through the model.
 - GitHub (`apps/web/lib/github.ts`): with `GITHUB_APP_TOKEN` or `GITHUB_TOKEN` set, an upload with an issue or PR
@@ -208,6 +209,14 @@ deflate), so a bundle is never unpacked to disk.
   from `store.getSignedUrl` (Blob) or the app's own streaming route after `verifyLocalSignedUrl` (local). The web
   app's reviews are attributed to the signed-in GitHub user, `human:<login>` (docs/SECURITY.md); in mock mode to
   `RELAY_REVIEWER`, default `human:demo`.
+- `/wall`: the stage. An asset's page has `Show on wall`, `Add beside` and `Clear wall`; the wall (a page for a
+  screen across the room, `docs/OFFICE.md`) then shows up to four staged assets in place of its status, each as large
+  as the screen allows: an image, a video muted in a loop, an HTML asset in the same sandboxed frame, a PDF in the
+  browser's viewer. The stage is one row of the settings table holding asset IDs, who changed it last and one line
+  of note (`packages/core/src/assets/stage.ts`: `showOnStage`, `getStage`, `clearStage`); the wall signs its own view
+  URLs when it draws, and a stage ends by itself 4 hours after its last change. An agent's token stages an `html` or
+  `pdf` asset only once a person approved it. Each change writes `wall.shown` or `wall.cleared` to the feed. Putting
+  an asset up reviews nothing and changes no row of the library.
 - The feed home shows the pending count in its header and a "Needs review" strip above the events whenever any
   exist. Pending reviews also reach the front end (Grok Bot, iMessage) with a signed link; replying through Concierge
   calls the review route.

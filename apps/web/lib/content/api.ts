@@ -44,9 +44,9 @@ Scopes are named and granted per token:
 | \`memory:read\` | relay_recall, relay_brief, relay_guidance, relay_feed, relay_project |
 | \`memory:write\` | relay_decide, relay_prefer |
 | \`assets:read\` | GET /api/v1/assets, GET /api/v1/assets/{id}, relay_asset_list, relay_asset_get |
-| \`assets:write\` | POST /api/v1/assets, finalize, publish, relay_asset_request_upload, relay_asset_finalize |
+| \`assets:write\` | POST /api/v1/assets, finalize, publish, relay_asset_request_upload, relay_asset_finalize, relay_wall_show (which assets the wall shows) |
 | \`assets:review\` | PUT /api/v1/assets/{id}/review, relay_asset_review |
-| \`tasks:read\` | GET /api/v1/tasks, GET /api/v1/tasks/{id}, relay_task_get, relay_task_list |
+| \`tasks:read\` | GET /api/v1/tasks, GET /api/v1/tasks/{id}, relay_task_get, relay_task_list, relay_standing (which also names the workers, their versions and the plan meters) |
 | \`tasks:write\` | POST /api/v1/tasks, POST /api/v1/tasks/{id}/request-changes, POST /api/v1/tasks/{id}/requeue, relay_task_create, relay_task_request_changes, relay_task_requeue. It opens work and does not settle it |
 | \`tasks:decide\` | POST /api/v1/tasks/{id}/approve, POST /api/v1/tasks/{id}/close, relay_task_approve, relay_task_close: settle a task (an approval merges its pull request). Separate from \`tasks:write\`, so a bot that opens tasks can hold a token that settles none; a token minted with \`tasks:write\` before this scope existed no longer approves or closes |
 | \`events:write\` | POST /api/v1/events, relay_event_log (external.* kinds only; actor is always bot:<token name>) |
@@ -232,10 +232,12 @@ curl -s -X POST "${SITE_URL}/api/v1/tasks/$TASK_ID/requeue" -H "Authorization: B
 | \`relay_feed\`, \`relay_project\` | \`memory:read\` | compact text forms for a CLI session |
 | \`relay_decide\`, \`relay_prefer\` | \`memory:write\` | record a decision (\`source_ref\`, optional, says where it came from); set a preference |
 | \`relay_asset_list\`, \`relay_asset_get\` | \`assets:read\` | the library, and one asset with signed URLs |
+| \`relay_wall_show\` | \`assets:write\` | put up to four assets on the wall (the site's /wall page, a screen across the room), beside what is up with \`mode: "add"\`, with one line of note; an empty list clears it back to the status. An html or pdf asset goes up only once a person approved it. The wall names who changed it last, the feed records each change, and the stage ends after 4 hours (docs/OFFICE.md) |
 | \`relay_asset_request_upload\`, \`relay_asset_finalize\` | \`assets:write\` | reserve an id and upload URL; turn the upload into an asset |
 | \`relay_asset_review\` | \`assets:review\` | approve or reject an asset in the library; a rejection needs a note, which becomes the decision the next attempt reads; never an asset the caller's own runs produced |
 | \`relay_task_create\` | \`tasks:write\` | open a task: a thread in the project's queue on the team's Vercel Board, labelled with its lane and model, with its brief in the thread before a worker can claim it; a lane that is neither built in nor served by a worker is refused; \`plan: true\` opens a planning task, whose proposed tasks open only when the plan is approved, like any task in review; idempotent on \`idempotency_key\`, which is looked up first |
 | \`relay_task_get\`, \`relay_task_list\` | \`tasks:read\` | a task's state on the board (waiting, queued, running, review, held, blocked, done, failed, closed) with its lane, model, pull request, hold, claim, usage and latest notes; \`review\` is what waits for a decision, \`held\` what the injection gate stopped |
+| \`relay_standing\` | \`tasks:read\` | how things stand in one call: the tasks that wait for a person and what each asks (accept, release, merge, plan, read, outputs, requeue), what is under way and on which worker, how many are queued, what finished in the last \`since_hours\`, and what is wrong with the workers, each with the command that fixes it; \`text\` is the same as plain lines (docs/OFFICE.md) |
 | \`relay_task_approve\`, \`relay_task_close\` | \`tasks:decide\` | approve a task in review (relay squash-merges the pull request its hold names and deletes the branch, or accepts its outputs, marks its report as read, or opens the tasks of its plan; a bot never approves a task it opened), or close one without a merge (canceled on the board with the reason, which also stops a run in progress) |
 | \`relay_task_request_changes\` | \`tasks:write\` | send a task in review back with a note (in the thread and on the pull request; the task is queued and the next run reads it) |
 | \`relay_task_requeue\` | \`tasks:write\` | put a failed, held or blocked task back in the queue, optionally on another lane or model; a running task is refused with who holds it (\`relay_task_close\` stops a run) |

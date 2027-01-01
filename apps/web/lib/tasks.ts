@@ -4,7 +4,7 @@
  * one of core's `RelayState` words (packages/core/src/board/mapping.ts). Pure, no I/O.
  */
 import type { board } from "@relay/core";
-import { HOLD, parseEvalHold, REPORT_REASON } from "@relay/core/board/mapping.ts";
+import { askOf, HOLD, parseEvalHold } from "@relay/core/board/mapping.ts";
 import type { StatusTone } from "@/components/ui/status-badge";
 import type { ReviewKind } from "./review.ts";
 import { SITE_URL } from "./site.ts";
@@ -20,7 +20,7 @@ export const STATE_HINT: Record<RelayState, string> = {
   queued: "Ready for a worker that serves its lane (new, sent back with a note, or requeued).",
   running: "A worker holds it and the lane is working in a fresh clone; the claim is a lease the job keeps renewing.",
   review: "The pull request (or the outputs, a report, a proposed plan) is there. Look at it, then approve, or send it back with a note.",
-  held: "The injection gate flagged the text as instructions aimed at the agent; no worker runs it until someone reads it and releases it.",
+  held: "The injection gate flagged the text as instructions aimed at the agent, or the task is a request from someone who is not an operator; no worker runs it until someone reads it and releases it.",
   blocked: "Held for another reason: a step (an eval) is looking at the work, or the board holds a task whose text someone else edited.",
   done: "Merged (by an approval here or on GitHub), or its outputs were approved.",
   failed: "A worker gave up; the reason says why. Requeue retries it.",
@@ -114,9 +114,9 @@ export interface TaskDecisions {
  * plan whose tasks an approval opens, a report to read, or outputs attached to the thread.
  */
 export function reviewKind(t: Pick<Task, "pr" | "hold">): ReviewKind {
-  if (t.hold?.kind === HOLD.plan) return "plan";
-  if (t.pr) return "pr";
-  return t.hold?.kind === HOLD.review && t.hold.reason === REPORT_REASON ? "report" : "outputs";
+  // core's `askOf` is the one reading of a hold: the wall, `relay status` and this page name the same thing
+  const ask = askOf({ state: "review", hold: t.hold, pr: t.pr });
+  return ask === "plan" ? "plan" : ask === "merge" ? "pr" : ask === "read" ? "report" : "outputs";
 }
 
 /**
@@ -135,20 +135,14 @@ export function planOpened(replies: ReadonlyArray<{ text: string; by: string; lo
   return [];
 }
 
-/** Which decisions a task's state allows, as core's task functions accept them (packages/core/src/board/tasks.ts). */
-export function decisionsFor(state: RelayState): TaskDecisions {
-  const finished = state === "done" || state === "closed";
-  return { review: state === "review", release: state === "held", requeue: !finished && state !== "running", close: !finished };
-}
+/** A request nobody has accepted yet: a task opened for someone who is not an operator, held until a person releases it. */
+export const isOpenRequest = (t: Pick<Task, "hold">): boolean => t.hold?.kind === HOLD.request;
 
-/**
- * The profile a claim was made as (`relay-<worker>-<lane>` for a worker's lane): the part after `+` of an actor on
- * Vercel's board, the whole name of a local board's in-process client.
- */
-export function claimProfile(actor: string): string {
-  const plus = actor.lastIndexOf("+");
-  if (plus >= 0) return actor.slice(plus + 1);
-  return /^board:client:(.+)$/.exec(actor)?.[1] ?? actor;
+/** Which decisions a task allows, as core's task functions accept them (packages/core/src/board/tasks.ts): a request is accepted by a release, never requeued. */
+export function decisionsFor(t: Pick<Task, "state" | "hold">): TaskDecisions {
+  const { state } = t;
+  const finished = state === "done" || state === "closed";
+  return { review: state === "review", release: state === "held", requeue: !finished && state !== "running" && !isOpenRequest(t), close: !finished };
 }
 
 /** The prompt to hand an agent that should drive the review from chat (DESIGN.md, item 7: self-serve first). */

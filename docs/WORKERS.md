@@ -135,7 +135,7 @@ The board keeps each task's state; a hold says why in its `kind`. relay shows on
 | `queued` | ready | a worker may take it |
 | `running` | claimed | a worker holds it, until the lease its job keeps renewing |
 | `review` | blocked, `awaiting_review` or `awaiting_plan` | the pull request, the outputs, a report or a plan is there; a person approves or sends it back. The hold's reason is the pull request's URL, the word `report`, or for a plan the reply that carries it and its SHA-256 |
-| `held` | blocked, `gate` | the injection gate flagged the text |
+| `held` | blocked, `gate` or `awaiting_accept` | the injection gate flagged the text, or the task is a request (someone who is not an operator asked for it) that nobody has accepted yet. A release ends either |
 | `blocked` | blocked, any other kind | `awaiting_eval` while a step looks at the work (the reason names the step, its lane, its task and the pull request); the board's own hold on a task whose text someone else edited |
 | `done` | completed | merged, its outputs approved, its report read, or its plan approved and its tasks opened |
 | `failed` | failed | a worker gave up, with the reason; a requeue retries it |
@@ -191,7 +191,12 @@ subscription, the board's and Vercel's (`BOARD_TOKEN`, `BOARD_URL`, `BOARD_PROFI
 
 **A worker's labels** say how it runs its lanes, and relay sets them itself: `sandbox:off` (started with
 `--no-sandbox`), and inside the container `isolation:container` with `sandbox:on` or `sandbox:container`.
-`relay work status` prints them.
+`relay work status` prints them. Two more say what the watch below needs to know. `off:<lane>=<why>`
+(`off:claude=not logged in`) is a lane this worker served the time before and has lost its login for: `relay work`
+writes it at its start for the Claude and Codex lanes, when the worker's own message on the board listed the lane
+(or listed it as off) until then. A machine that never served a lane gets no such label, whatever CLIs came with it.
+`oneshot` is on a worker started with `--once` or `--task`: it goes offline when it is done, and that is not a
+machine that is down.
 
 **Other lanes.** The four above are the built-in lanes, the only ones `relay work` runs. `any` is a task for
 whichever code lane (`claude`, `codex`, `grok`) is free. An app that wants to be a worker for a lane of its own
@@ -248,6 +253,33 @@ its message's `relay-worker@1` block with them:
 A machine that uses Claude Code but runs no worker contributes nothing: the reading only travels with a worker.
 `relay doctor` shows the file's values and age on the machine. The message is posted without sync, so it never
 reaches Slack or GitHub.
+
+### The watch on the fleet
+
+`relay status` prints how things stand: what waits for you, what is under way, what finished since you last ran it,
+and what is wrong with the workers. The last part is `fleetProblems` in `packages/core/src/board/standing.ts`, read
+from the board alone. The site's `/wall` and Workers pages and the `relay_standing` tool show the same list, and
+`relay work status` prints it as `watch:` lines under the workers (`docs/OFFICE.md`, "The watch on the workers").
+Each problem names the command that fixes it, and relay runs none of them:
+
+- no worker is online, or none has registered (then that is the one thing said, not each lane of the queue);
+- a worker is offline (a container worker's fix starts Apple's container services first); a `oneshot` worker that
+  finished is left out;
+- nobody serves a lane that some worker reports as `off:<lane>`;
+- queued tasks are on a lane no worker that is up serves;
+- a queued task has waited 30 minutes while a free worker serves its lane, which usually means that worker does not
+  take this owner's tasks (`board.from`);
+- a Claude plan window is above 90%;
+- a worker runs an older relay than the newest worker.
+
+The off label is written when a worker starts, so a login that runs out while it is up shows only when its tasks
+fail or at the next restart. A worker left with no lane at all does not start (a host worker exits, a container
+worker waits for a login) and shows as offline; `relay work status` on that machine says what is missing. A worker
+picks its lanes when it starts, so after a login on a machine, restart its worker (`relay work --install --yes`, or
+`relay work container update --yes` for the container tier) to have the lane served and the label gone.
+
+What a worker says of itself (its name, its version, why a lane is off) is taken from its message as written. In
+the summary each is one short quoted line, and a version that is not plain numbers is never "the newest".
 
 ### Retiring a worker
 
@@ -482,6 +514,27 @@ a hosted relay posts it as `relay-site`, with who asked beside it). The task is
 `queued` again and that text is not graded a second time; text added to the thread afterwards changes the digest and
 is graded. `relay task requeue` on a held task lifts the hold without a release, so the next job grades the text
 again.
+
+### A request: accept it with a release
+
+A request is a task opened for someone who is not an operator of this relay, such as a collaborator who asked the
+lead on a GitHub issue (`apps/lead/README.md`, "Requests from other people"). Its `relay-task@1` block names them in
+`requester` (`github:<login>`), and relay opens it held with kind `awaiting_accept`, state `held`:
+`relay task get <id>` prints `asked by:`. Nothing runs it until a person who may decide has read the text and
+released it, with the same `relay task release <id>`, or **Accept request** on the task's page. Declining it is
+`relay task close <id> --reason "…"`, which also says why in a comment on the issue. The issue a request was made on
+is never closed by relay: its pull request says `For #n` where another task's says `Closes #n`.
+
+The differences from a gate hold are what keep the text from running unread. A request must fit in the task's own
+text (a longer one is refused, where another task's body would go to an attached `task.md` that the task's page does
+not show), and it brings no model, base branch or dependency. `relay task requeue` is refused on a request nobody
+accepted. No bot releases one, whatever its token's scopes, and neither does `relay_task_release` from an agent on
+the owner's own machine. A worker checks before it clones: a
+request without a release from who may decide, for the task's text as it stands, is held again (`requestAccepted`
+in `packages/core/src/board/tasks.ts`). A release covers the title, the body and the notes that were in the thread
+when it was given; an edit of the title or the body afterwards undoes it, and a note added afterwards is graded by
+the gate like any other text. A request is a request by the `requester` in its block, so the owner editing that
+block out of the text makes it a task of their own.
 
 ### What a job may run
 

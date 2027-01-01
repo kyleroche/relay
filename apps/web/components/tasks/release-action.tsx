@@ -7,13 +7,14 @@ import { releaseTaskAction, type TaskActionResult } from "@/app/tasks/actions";
 import { Button } from "@/components/ui/button";
 
 /**
- * "Release": lift the injection gate's hold on a task. Two steps, like Approve (one click arms it, the second sends),
- * because the person is vouching for text the gate flagged: the release covers the text as it stands, and anything
- * added later is graded again. The same core call as `relay_task_release`, `POST /api/v1/tasks/{id}/release` and
+ * "Release": lift the injection gate's hold on a task, or, worded "Accept request", accept a request someone who is
+ * not an operator made. Two steps, like Approve (one click arms it, the second sends), because the person is vouching
+ * for text the gate flagged or someone else asked for: the release covers the text as it stands, and anything added
+ * later is graded again. The same core call as `relay_task_release`, `POST /api/v1/tasks/{id}/release` and
  * `relay task release`. Renders into the Held card's flex-wrap row beside Requeue; the outcome takes a full-width line
  * under them.
  */
-export function ReleaseAction({ taskId, canWrite, size = "default" }: { taskId: string; canWrite: boolean; size?: "default" | "sm" }) {
+export function ReleaseAction({ taskId, canWrite, request = false, size = "default" }: { taskId: string; canWrite: boolean; request?: boolean; size?: "default" | "sm" }) {
   const router = useRouter();
   const [result, setResult] = useState<TaskActionResult | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -35,14 +36,14 @@ export function ReleaseAction({ taskId, canWrite, size = "default" }: { taskId: 
 
   return (
     <>
-      <Button size={size} variant="outline" onClick={release} disabled={!canWrite || pending} onBlur={() => setConfirm(false)} aria-label={confirm ? "Confirm: release this task to the queue" : "Release"}>
+      <Button size={size} variant="outline" onClick={release} disabled={!canWrite || pending} onBlur={() => setConfirm(false)} aria-label={confirm ? `Confirm: ${request ? "accept this request and send it" : "release this task"} to the queue` : request ? "Accept request" : "Release"}>
         <ShieldCheck className="size-3.5" aria-hidden="true" />
-        {pending ? "Releasing…" : confirm ? "Release now" : "Release"}
+        {pending ? (request ? "Accepting…" : "Releasing…") : confirm ? (request ? "Accept now" : "Release now") : request ? "Accept request" : "Release"}
       </Button>
       {confirm && !pending && <span className="text-xs text-muted-foreground">Click again: the task goes back to the queue with its text as it stands; text added later is graded again.</span>}
       {result && (
         <p role={result.ok ? "status" : "alert"} className={result.ok ? "basis-full text-xs text-ok" : "basis-full text-xs text-destructive"}>
-          {result.ok ? `Released; the task is ${result.state}.` : result.message}
+          {result.ok ? `${request ? "Accepted" : "Released"}; the task is ${result.state}.` : result.message}
         </p>
       )}
     </>

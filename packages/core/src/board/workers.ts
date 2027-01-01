@@ -11,7 +11,7 @@ import { type Board, type MessageView } from "@vercel/board";
 import type { MeterReading } from "../meters.ts";
 import { laneUnservedProblem } from "../tasks/lanes.ts";
 import { asTaskError, openTask, TaskError, toTask, type BoardTask, type OpenTaskInput } from "./tasks.ts";
-import { WORKERS_CHANNEL } from "./mapping.ts";
+import { claimProfile, WORKERS_CHANNEL, workerProfile } from "./mapping.ts";
 import { blocksOf, WORKER_SCHEMA, workerText, type WorkerBlock } from "./schemas.ts";
 
 /** Seen within this window, a worker is online: its idle wait on the board is shorter than this. */
@@ -136,6 +136,37 @@ export async function openServedTask(board: Board, input: OpenTaskInput, opts: P
 
 /** The lanes a worker that is online or idle serves, sorted: the lanes that would pick a task up now. */
 export const servedLanes = (workers: WorkerView[]): string[] => [...new Set(workers.filter((w) => w.state !== "offline").flatMap((w) => w.lanes))].sort();
+
+/** The worker whose lane profile holds a claim (`relay-<worker>-<lane>`), or undefined for a claim nobody here made. */
+export function workerOfClaim<W extends Pick<WorkerView, "name" | "lanes">>(workers: readonly W[], claim: BoardTask["claim"]): W | undefined {
+  if (!claim) return undefined;
+  const profile = claimProfile(claim.actor);
+  return workers.find((w) => w.lanes.some((lane) => workerProfile(w.name, lane) === profile));
+}
+
+/**
+ * A lane a worker used to serve and cannot serve now, as a label on its message: `off:claude=not logged in`. The
+ * worker writes one at its start for a lane whose login is gone and that its own message on the board listed, or
+ * listed as off, the time before (`lanesLost`), so the label means "this worked here" and a CLI that merely came
+ * with the machine or the image never raises it. A worker left with no lane at all does not start, and shows as
+ * offline instead.
+ */
+export const OFF_LABEL = "off:";
+/** On a worker that runs one task or one pass and exits (`relay work --once`, `--task`): offline afterwards is how it ends, not a fault. */
+export const ONESHOT_LABEL = "oneshot";
+export const offLabel = (lane: string, why: string): string => `${OFF_LABEL}${lane}=${why.replace(/\s+/g, " ").trim()}`.slice(0, 128);
+/** Of the lanes a start found unusable, the ones this worker served before, going by what its message said until now. */
+export function lanesLost<O extends { lane: string }>(off: readonly O[], before: Pick<WorkerView, "lanes" | "labels"> | undefined): O[] {
+  if (!before) return [];
+  const had = new Set([...before.lanes, ...offLanes(before.labels).map((o) => o.lane)]);
+  return off.filter((o) => had.has(o.lane));
+}
+export function offLanes(labels: readonly string[]): Array<{ lane: string; why: string }> {
+  return labels.flatMap((l) => {
+    const m = l.startsWith(OFF_LABEL) ? /^([a-z][a-z0-9-]{0,31})(?:=(.*))?$/.exec(l.slice(OFF_LABEL.length)) : null;
+    return m ? [{ lane: m[1]!, why: m[2] ?? "" }] : [];
+  });
+}
 
 /**
  * Hide a worker from the list (a renamed or decommissioned machine). Its message stays, marked, because the next

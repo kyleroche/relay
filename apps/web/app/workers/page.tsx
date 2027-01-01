@@ -11,6 +11,7 @@ import { RelTime } from "@/components/ui/rel-time";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { boardProblem } from "@/lib/board";
 import { fleet, type FleetWorker } from "@/lib/board-read";
+import { siteStanding } from "@/lib/wall";
 import { fmtPercent } from "@/lib/format";
 import { taskPagePath } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
@@ -41,6 +42,11 @@ export default async function WorkersPage() {
   );
   const { all } = read;
   const now = Date.now();
+  // what is wrong with the fleet, each with its fix: the list the wall and `relay status` show (docs/OFFICE.md)
+  const problems = read.problem ? [] : await siteStanding(now).then(
+    (s) => s.problems,
+    () => [],
+  );
   // offline for more than 7 days: a renamed or decommissioned machine; folded away
   const workers = all.filter((w) => !w.retired);
   const retired = all.filter((w) => w.retired);
@@ -59,6 +65,17 @@ npx @kyleroche/relay setup --board
 npx @kyleroche/relay work --install --yes`}>
           A worker is a machine with your vendor logins running relay work. It claims tasks from the team&apos;s Vercel Board under its own Vercel login and appears here with its first sign of life.
         </EmptyState>
+      )}
+      {problems.length > 0 && (
+        <ul className="mb-4 flex flex-col gap-2">
+          {problems.map((p) => (
+            <li key={p.key}>
+              <Alert tone={p.severity === "bad" ? "bad" : "warn"}>
+                {p.summary} <span className="text-muted-foreground">Fix:</span> <span className="font-mono text-xs">{p.fix}</span>
+              </Alert>
+            </li>
+          ))}
+        </ul>
       )}
       {all.length > 0 && workers.length === 0 && <p className="text-sm text-muted-foreground">No active workers: every machine on the board has been offline for more than 7 days. Tasks wait until one runs relay work again.</p>}
       <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

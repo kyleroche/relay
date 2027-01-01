@@ -7,7 +7,6 @@ import { board, WORKER_LANES } from "@relay/core";
 import { siteBoard, siteWorkers } from "./board.ts";
 import { composeMeters } from "./meters.ts";
 import { dataMode } from "./mode.ts";
-import { claimProfile } from "./tasks.ts";
 import type { PlanMeter } from "./types.ts";
 
 /** The lanes a requeue offers first: the ones `relay work` serves, and `any`. */
@@ -69,13 +68,6 @@ export async function waitingOnYou(): Promise<{ review: number; held: number }> 
   return { review: waiting.filter((t) => t.state === "review").length, held: waiting.filter((t) => t.state === "held").length };
 }
 
-/** The worker whose lane profile holds a claim (`relay-<worker>-<lane>`), or undefined for a claim nobody here made. */
-export function workerOfClaim(workers: readonly board.WorkerView[], claim: board.BoardTask["claim"]): board.WorkerView | undefined {
-  if (!claim) return undefined;
-  const profile = claimProfile(claim.actor);
-  return workers.find((w) => w.lanes.some((lane) => board.workerProfile(w.name, lane) === profile));
-}
-
 export interface FleetWorker extends board.WorkerView {
   /** The tasks its lanes hold right now. */
   current: board.BoardTask[];
@@ -85,7 +77,7 @@ export interface FleetWorker extends board.WorkerView {
 export async function fleet(): Promise<FleetWorker[]> {
   const session = await siteBoard();
   const [workers, running] = await Promise.all([siteWorkers(), board.listTasks(session.board, { state: "running", limit: 200 })]);
-  return workers.map((w) => ({ ...w, current: running.filter((t) => workerOfClaim([w], t.claim)) })).sort((a, z) => z.last_seen.localeCompare(a.last_seen));
+  return workers.map((w) => ({ ...w, current: running.filter((t) => board.workerOfClaim([w], t.claim)) })).sort((a, z) => z.last_seen.localeCompare(a.last_seen));
 }
 
 /**

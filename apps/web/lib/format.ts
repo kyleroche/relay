@@ -27,6 +27,14 @@ export function fmtPercent(n: number): string {
   return `${Math.round(n)}%`;
 }
 
+/** A plan meter's tone: amber above 70, red above 90. Here, not in a client component, since the wall draws meters on the server. */
+export function meterTone(pct: number | null): "ok" | "warn" | "bad" | "unknown" {
+  if (pct == null) return "unknown";
+  if (pct > 90) return "bad";
+  if (pct > 70) return "warn";
+  return "ok";
+}
+
 export function fmtInt(n: number): string {
   return new Intl.NumberFormat("en-US").format(Math.round(n));
 }

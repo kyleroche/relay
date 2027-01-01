@@ -378,7 +378,17 @@ with a scoped token, and the desk's rules for a bot apply to it (`docs/ARCHITECT
   that marks a task's text as data, and the lead reads text that workers wrote.
 - What a worker wrote about a task reaches it as data (a wake-up's reason), never as instructions.
 - Its routes that can start a turn take no anonymous caller: its conversation API takes Vercel OIDC tokens of its own
-  project, and its wake route takes only a request signed with the secret it shares with the site.
+  project, its wake route takes only a request signed with the secret it shares with the site, and its GitHub route
+  takes only a delivery GitHub signed with the webhook secret of the lead's own GitHub App.
+- People who are not its owner reach it on a GitHub issue, and only those GitHub lists as an owner, a member or a
+  collaborator of the repository. In that conversation it has two tools (open a request, read it back), and who
+  asked, the issue and the lane are filled in by code from the signed delivery, over whatever the model wrote. The
+  text they write is untrusted and relay treats it so without the lead's help: a task that names a requester is
+  opened held (`awaiting_accept`), must be short enough to be shown whole to whoever accepts it, is never requeued
+  while unaccepted, is released by no bot and no agent tool, and is held again by a worker that finds no release of
+  its text from who may decide. What relay cannot know by itself is that a task is a request: the lead says so, in
+  code that gives a caller it does not name no relay tool at all. The lead being talked into something by such a
+  comment can therefore open a request, and nothing else.
 - The site wakes it only when `RELAY_LEAD_URL` is set on the site, for a task that failed, was held at the gate or
   reached review. The call is signed with `RELAY_LEAD_WAKE_SECRET`, set on both projects: HMAC-SHA256 over the
   timestamp and the raw body, checked by the lead in constant time and refused when the timestamp is more than
@@ -486,7 +496,7 @@ answer `401` as `application/problem+json` with a `WWW-Authenticate: Bearer` cha
 
 | Session required | |
 |---|---|
-| `/feed`, `/tasks/*`, `/projects`, `/projects/*`, `/usage`, `/workers`, `/assets`, `/assets/*`, `/access` (the Access page; `/tokens` redirects to it) | the app pages (and the board, which is what `/` shows a signed-in viewer) |
+| `/feed`, `/tasks/*`, `/projects`, `/projects/*`, `/usage`, `/workers`, `/assets`, `/assets/*`, `/access` (the Access page; `/tokens` redirects to it), `/wall` | the app pages (and the board, which is what `/` shows a signed-in viewer); `/wall` is the same data for a screen across the room, with nothing to click, and `/api/wall` is the one value it polls |
 | `/activate`, `/setup/*` | approving a device code; the GitHub App setup |
 | `/api/feed`, `/api/meters`, `/api/assets/mock/*` | the pages' internal routes |
 | `/api/v1/*` without a bearer (and anonymous writes even with `RELAY_PUBLIC_READ=1`) | the signed-in viewer's scopes apply |
@@ -518,6 +528,30 @@ Tokens are never copied between people, machines or chats. The web app runs an O
 one approval by a person who signed in here. The code is `packages/core/src/oauth/server.ts`, framework-free and
 covered by `packages/core/test/oauth.test.ts`; the routes under `apps/web/app/oauth` only parse requests.
 `docs/INTEGRATIONS.md` is the how-to.
+
+### What the wall adds
+
+Two tools serve a screen across the room (`docs/OFFICE.md`), and each reaches a little further than its neighbours:
+
+- `relay_standing` (`tasks:read`) answers how things stand. Besides what `relay_task_list` already tells that scope,
+  it names the workers, their relay versions, how many are up, the Claude plan meters, and what is wrong with the
+  fleet with the command that fixes each. A token with `tasks:read` can therefore read those. Nothing in the answer
+  is a credential, and no REST route gives it.
+- `relay_wall_show` (`assets:write`) changes what the wall shows. It is a write, so a token that only reads the
+  library cannot call it. It takes asset IDs and one line of note, at most 200 characters, flattened to one line.
+  The wall prints the note as text beside who changed the stage last, with the actor's kind (`bot:<token name>`), so
+  a token named like a person does not read as that person. An `html` or `pdf` asset is a page of its author's
+  making: a token can stage one only after a person approved it, while a signed-in person can stage any asset from
+  its page. Staged HTML runs in the same frame as on the asset's page (`sandbox="allow-scripts"`, an opaque origin,
+  no way to navigate the wall). Each change is a `wall.shown` or `wall.cleared` row in the feed.
+
+The summary itself carries words other people and machines wrote: task titles, hold reasons, and what a worker says
+of itself in its message in `relay/workers` (its name, its version, why a lane is off). relay takes those messages
+as written from anyone who may post in that channel, as it does when it decides which lanes are served. In the
+summary each such string is cut to one short line and put in quotes, so it cannot add a line that reads as relay's
+own "Problem" or "Fix", and a version that is not plain numbers cannot become "the newest". A machine that may post
+there can still claim a lane or a newer version; what it cannot do is put its own instructions on the screen as
+relay's.
 
 ### What a token is
 

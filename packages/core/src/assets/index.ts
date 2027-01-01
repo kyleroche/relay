@@ -6,6 +6,7 @@ import type { AssetStore } from "./store.ts";
 export * from "./store.ts";
 export * from "./media.ts";
 export * from "./ingest.ts";
+export * from "./stage.ts";
 export { AssetNotFoundError, DEFAULT_RETENTION_DAYS, retentionDays } from "../db/assets.ts";
 export type { AssetRow, AssetKind, AssetStatus, CreateAssetInput, ListAssetsOpts, ReviewInput, ExpiredAsset } from "../db/assets.ts";
 

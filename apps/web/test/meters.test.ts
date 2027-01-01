@@ -1,7 +1,7 @@
 /** Plan-meter composition (lib/meters.ts): override, then the freshest worker reading per window, then none. */
 import { describe, expect, it } from "vitest";
-import type { MeterReading } from "@relay/core";
-import { composeMeters, freshestReadings, meterSourceLine, NO_READING_NOTE, type MeterWorker } from "../lib/meters.ts";
+import { freshestReadings, type MeterReading } from "@relay/core";
+import { composeMeters, meterSourceLine, NO_READING_NOTE, type MeterWorker } from "../lib/meters.ts";
 
 const now = Date.parse("2026-10-17T12:00:00Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();

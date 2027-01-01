@@ -12,6 +12,7 @@ export const RELAY_TOOLS = [
   "relay_task_create",
   "relay_task_get",
   "relay_task_list",
+  "relay_standing",
   "relay_task_requeue",
   "relay_task_request_changes",
   "relay_recall",
@@ -21,6 +22,13 @@ export const RELAY_TOOLS = [
   "relay_feed",
   "relay_event_log",
 ] as const;
+
+/**
+ * What a requester's turn may call (a person who is not the owner, asking on a GitHub issue): open their request and
+ * read it back. Nothing that reads the owner's memory, the feed or anyone else's task, and nothing that moves a task.
+ * relay scopes both calls to who asked, from arguments the connection fills in (`connections/relay.ts`).
+ */
+export const REQUESTER_TOOLS = ["relay_task_create", "relay_task_get"] as const satisfies ReadonlyArray<(typeof RELAY_TOOLS)[number]>;
 
 /**
  * Decisions that are a person's (approve, release, close), standing memory (a decision or a preference lands in every
@@ -40,6 +48,7 @@ export const RELAY_TOOLS_NEVER = [
   "relay_asset_request_upload",
   "relay_asset_finalize",
   "relay_asset_review",
+  "relay_wall_show",
   "relay_access_list",
   "relay_access_approve",
   "relay_invite_create",

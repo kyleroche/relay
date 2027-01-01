@@ -87,3 +87,25 @@ describe("lanesFromChecks: the nodes lane", () => {
     expect(lanesFromChecks([...base(), { status: "fail", name: "nodes", detail: "/x/griptape-nodes; `griptape-nodes --version` gave no version" }]).lanes).not.toContain("nodes");
   });
 });
+
+describe("lanesFromChecks: a lane that is set up and cannot be served", () => {
+  const gh: Check = { status: "ok", name: "login:gh", detail: "logged in" };
+  it("reports the lane as off when its CLI is installed and its login is gone", () => {
+    const r = lanesFromChecks([gh, { status: "fail", name: "login:claude", detail: "not logged in; run claude and /login" }, { status: "fail", name: "login:codex", detail: "not logged in" }]);
+    expect(r.lanes).toEqual([]);
+    expect(r.off).toEqual([
+      { lane: "claude", why: "not logged in" },
+      { lane: "codex", why: "not logged in" },
+    ]);
+  });
+  it("reports nothing for a lane the machine was never set up for, or one another login serves", () => {
+    expect(lanesFromChecks([gh, { status: "ok", name: "login:claude", detail: "logged in" }]).off).toEqual([]);
+    expect(lanesFromChecks([gh, { status: "warn", name: "login:claude", detail: "claude is not installed" }]).off).toEqual([]);
+    const viaFx = lanesFromChecks([gh, { status: "fail", name: "login:codex", detail: "not logged in" }, { status: "ok", name: "login:fx", detail: "connected: Codex" }]);
+    expect(viaFx.lanes).toContain("codex");
+    expect(viaFx.off).toEqual([]);
+  });
+  it("reports nothing without gh, since no lane can push and the reason says so", () => {
+    expect(lanesFromChecks([{ status: "fail", name: "login:claude", detail: "not logged in" }])).toEqual({ lanes: [], reasons: ["gh is not logged in (run: gh auth login); no lane can push without it"], off: [] });
+  });
+});

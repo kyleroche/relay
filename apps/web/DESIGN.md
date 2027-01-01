@@ -18,7 +18,7 @@
 Three places, three jobs. Keep them that way when adding a page.
 
 - Primary nav (`components/shell/nav.tsx`): the objects a viewer looks at daily. Signed in: Board (`/`, with Feed and History as its second and third tabs at `/feed` and `/history`), Projects, Assets, Usage. A column that overflows opens in place ("Show N more"); Done holds the newest ten and ends in a link to History, the archive of every task newest first with state and project pills and "Older" paging (`components/board/history-page.tsx`); `/tasks` redirects to the board, and a task's page is `/tasks/<id>` (the ID the board gave it) with "Board" as its breadcrumb. Anonymous: Overview (`/`), Docs, with Sign in on the right. Five short labels fit one row at 375px; the nav wraps, never scrolls.
-- Avatar menu (`components/shell/viewer-menu.tsx`): the viewer and what they configure once. Login (with "demo" in mock mode), then Workers, Access (`/access`), GitHub App (`/setup/github`), the theme as System / Light / Dark, then Overview (`/info`), Docs, Sign out. Anonymous visitors have no avatar; their theme control is in the footer.
+- Avatar menu (`components/shell/viewer-menu.tsx`): the viewer and what they configure once. Login (with "demo" in mock mode), then Workers, Wall (`/wall`), Access (`/access`), GitHub App (`/setup/github`), the theme as System / Light / Dark, then Overview (`/info`), Docs, Sign out. Anonymous visitors have no avatar; their theme control is in the footer.
 - Footer (`components/shell/site-footer.tsx`): the public and reference pages, in this order: Overview · Docs · API · OpenAPI · llms.txt · About · Contact · Privacy · Source.
 
 The header is one row at `lg` and up (brand · nav · meters · avatar) and two rows below (brand · meter pill · avatar, then the nav), under 110px of chrome on a phone. The three plan meters show as bars at `lg` and collapse to one pill (the highest percentage, in its tone, the three windows in a tooltip) below; both link to `/usage`. The landing is "Overview" wherever it is named; its path stays `/info` for signed-in viewers and `/` for everyone else.
@@ -49,6 +49,19 @@ What it shows: every task on the team's Vercel Board as a card in the column of 
 **The project filter.** One quiet row of pills under the description (`components/board/project-filter.tsx`): "All" first, then every project slug in mono, the current one in the primary tone, drawn only when there is more than one project. Each pill is a link to `/?project=<slug>` so the filter lives in the URL and survives the refresh and the "Show N more" links; "All" is `/`. A filtered board reads that project's queue only. A `lane`, `actor` or `kind` in the query string still lands on `/feed` with its filters (`lib/home-query.ts`). The "waiting on you" asset count follows the filter.
 
 The feed (`/feed`) is the second tab: the same filters and keyboard as before, the "waiting on you" number linking back to the board. Nothing animates on the board: a state change is a card moving to another column on the next refresh, which is the one motion that means something (item 9 above).
+
+### Wall (`/wall`, `components/wall/wall.tsx`)
+
+The one page read from across a room, on a screen nobody touches (`docs/OFFICE.md`). It has its own rules, and they are the reverse of the board's in two ways: nothing on it is interactive, and its type scales with the screen.
+
+- **No chrome.** `components/shell/chrome.tsx` leaves the header, the footer and the page column off the paths in `BARE`. No links, no buttons, no hover states: a decision is made on the task's or the asset's page, on a device in hand. Do not add a control here.
+- **Sizes follow the viewport.** The root sets `font-size: clamp(13px, 1.3vw, 34px)` and everything inside is in `em`, so a 1080p television and a 5K display show the same layout. The content must fit one screen without scrolling at 16:9; rows that do not fit are counted in a last line ("and 4 more"), never scrolled.
+- **Status mode**, two columns under one line of header (date and time, workers, the header's plan meters in the header's tones). Left, the wider one: **Waiting for you** (the verb first in the warn tone, because it is the one thing on the screen that asks for something: "Accept the request", "Review and merge", then the title on one line). Right: **Under way** (title, worker, then the queued count) above **Finished in the last 12h**. Nothing waiting is one calm sentence in large type, not an empty list.
+- **Problems** are a band above the columns, `bad` in the bad tone and `warn` in the warn tone, each with its fix in mono. While something is staged only `bad` ones show.
+- **Stage mode.** One to four assets fill the screen (one, two side by side, a 2×2 grid), each letterboxed on black with its title and version on a small label over its lower left corner. Under them, on its own line, the note when there is one and always who changed the stage last, with the actor's kind (`human:…`, `bot:…`) so a token named like a person reads as a bot; then the status as one line. A video plays muted in a loop. No transition between modes: the page redraws.
+- It redraws every 20 seconds and a small client poller (`stage-watch.tsx`) redraws it sooner when the stage changes. A staged asset keeps the view URL it was drawn with for 45 minutes and then takes the newest one, so a video does not restart on every redraw and no URL runs out while it is up.
+
+The controls for the stage are on the asset's page (`components/assets/wall-controls.tsx`): "Show on wall" (the default button), "Add beside" and, while something is up, "Clear wall" (both `outline`), under the review controls, one click each because nothing they do is hard to undo.
 
 ## Component idioms
 

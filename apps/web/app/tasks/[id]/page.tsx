@@ -20,14 +20,14 @@ import { RelTime } from "@/components/ui/rel-time";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { boardProblem, siteBoard, siteReach, siteSettles, siteWorkers } from "@/lib/board";
-import { BUILTIN_LANES, workerOfClaim } from "@/lib/board-read";
+import { BUILTIN_LANES } from "@/lib/board-read";
 import { cloudProblem } from "@/lib/cloud/config";
 import { cloudView, type CloudView } from "@/lib/cloud/view";
 import { dataMode } from "@/lib/data";
 import { fmtCost, fmtDuration, fmtInt, fmtTokens } from "@/lib/format";
 import { projectProfile, type ProfileRead } from "@/lib/profile";
 import { requireSession } from "@/lib/session";
-import { claimProfile, decisionsFor, evalWait, planOpened, reviewKind, taskPagePath } from "@/lib/tasks";
+import { decisionsFor, evalWait, isOpenRequest, planOpened, reviewKind, taskPagePath } from "@/lib/tasks";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -100,9 +100,10 @@ export default async function TaskPage({ params }: Props) {
   const { task: t, thread, usage } = l.detail;
   const now = Date.now();
   const canWrite = dataMode() === "db";
-  const can = decisionsFor(t.state);
+  const can = decisionsFor(t);
+  const request = isOpenRequest(t);
   const waits = evalWait(t);
-  const worker = workerOfClaim(l.workers, t.claim);
+  const worker = board.workerOfClaim(l.workers, t.claim);
   const servedLanes = board.servedLanes(l.workers);
   const replies = thread.replies.filter((m) => !m.deleted);
   const outputs = replies.flatMap((m) => board.blocksOf<board.AssetBlock>(m, board.ASSET_SCHEMA).map((a) => ({ ...a, name: m.attachments.find((f) => f.id === a.attachment)?.name ?? `${a.node}.${a.parameter}`, at: m.createdAt })));
@@ -164,17 +165,19 @@ export default async function TaskPage({ params }: Props) {
           <section aria-labelledby="held-h" className="rounded-lg border border-warn/40 bg-warn/5 p-4">
             <SectionHeading id="held-h">
               <span className="inline-flex items-center gap-1.5">
-                <ShieldAlert className="size-4 text-warn" aria-hidden="true" /> Held at the gate
+                <ShieldAlert className="size-4 text-warn" aria-hidden="true" /> {request ? `A request from ${t.requester ?? "someone else"}` : "Held at the gate"}
               </span>
             </SectionHeading>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              The injection gate read the task&apos;s text and found instructions aimed at the agent rather than at the work. No worker runs it until someone reads the text below and releases it; a release covers the text as it stands, and anything added later is graded again. A tripwire, not a boundary: the sandbox and the allowlist still apply after a release.
+              {request
+                ? "Someone who is not an operator of this relay asked for this, and the text below is what a worker would be given. No worker runs it until a signed-in person reads it and accepts it; accepting covers the text as it stands, and anything added later is graded by the injection gate. Close it to decline."
+                : "The injection gate read the task's text and found instructions aimed at the agent rather than at the work. No worker runs it until someone reads the text below and releases it; a release covers the text as it stands, and anything added later is graded again. A tripwire, not a boundary: the sandbox and the allowlist still apply after a release."}
             </p>
             {t.hold?.reason && <p className="mt-3 whitespace-pre-wrap rounded bg-muted px-2 py-1 font-mono text-xs">{t.hold.reason}</p>}
             {l.settles ? (
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <ReleaseAction taskId={t.id} canWrite={canWrite} />
-                {requeue}
+                <ReleaseAction taskId={t.id} canWrite={canWrite} request={request} />
+                {can.requeue && requeue}
                 {close}
               </div>
             ) : (
@@ -306,7 +309,7 @@ export default async function TaskPage({ params }: Props) {
                 {t.claim ? (
                   <>
                     <Link href="/workers" className="hover:text-primary" title={t.claim.actor}>
-                      {worker?.name ?? claimProfile(t.claim.actor)}
+                      {worker?.name ?? board.claimProfile(t.claim.actor)}
                     </Link>{" "}
                     <span className="text-muted-foreground">
                       until <RelTime iso={t.claim.until} now={now} />

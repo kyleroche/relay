@@ -163,7 +163,7 @@ When the app is installed on a repository, relay writes `project.github_connecte
 |---|---|
 | `tasks:write` | open tasks (`relay_task_create`, `POST /api/v1/tasks`); send back a task in review (`relay_task_request_changes`, `POST /api/v1/tasks/{id}/request-changes`); requeue a failed, held or blocked task, optionally on another lane or model (`relay_task_requeue`, `…/requeue`). It does not approve or close |
 | `tasks:decide` | settle a task: approve one in review (`relay_task_approve`, `POST /api/v1/tasks/{id}/approve`), never a task the bot opened itself; close one (`relay_task_close`, `…/close`). Give it to the bot a person trusts to decide, not to every bot that opens work |
-| `tasks:read` | read tasks (`relay_task_get`, `relay_task_list`, `GET /api/v1/tasks…`): state, lane, model, pull request, hold and reason, claim, last result, usage, notes |
+| `tasks:read` | read tasks (`relay_task_get`, `relay_task_list`, `GET /api/v1/tasks…`): state, lane, model, pull request, hold and reason, claim, last result, usage, notes; and how things stand (`relay_standing`), which besides the tasks names the workers, their relay versions, how many are up, the Claude plan meters and what is wrong with the fleet |
 | `events:write` | log its own `external.*` events (`relay_event_log`, `POST /api/v1/events`) |
 | `tokens:write` | approve other devices' codes and mint invites (`relay_access_list`, `relay_access_approve`, `relay_invite_create`, `relay_invite_revoke`; `GET /api/v1/access`, `POST /api/v1/access/<code>/approve`, `/api/v1/invites`), for scopes the bot holds itself and never `tokens:write`; release a task the injection gate held (`relay_task_release`, `POST /api/v1/tasks/{id}/release`), never one whose text the bot wrote any part of (the task, or a note in its thread) |
 | `feed:read` | optional: read the whole feed and the projects |
@@ -192,9 +192,11 @@ under `<site>/api/v1` and are described by `<site>/openapi.json`; errors are RFC
 | Tool | REST | Scope | Does |
 |---|---|---|---|
 | `relay_whoami()` | `GET /api/v1/whoami` | public | the connection's token name, scopes, expiry and source; anonymous callers are told where the authorization server is |
-| `relay_task_create(project, title, body?, lane?, model?, needs?, base?, plan?, idempotency_key?)` | `POST /api/v1/tasks` (`lane` required) | `tasks:write` | opens a task: a thread in the project's queue on the board, labelled with its lane (and model), in the repository the project is registered with. A lane that is neither built in nor listed by an online worker is refused, naming the lanes that have one. With `plan: true` (the MCP tool, or `"plan": true` in the REST body) it is a planning task: a lane reads the repository and proposes tasks, and none of them is opened until the plan is approved, like any task in review ("Plans and reports" below). Returns `task_id` and the task's state |
-| `relay_task_get(task_id)` | `GET /api/v1/tasks/{id}` | `tasks:read` | the task with its state, lane, model, pull request (`pr_url`), hold and its reason, who holds the claim, result or reason, the usage rows relay's own authors wrote in its thread, and the latest notes there |
+| `relay_task_create(project?, title, body?, lane?, model?, needs?, base?, plan?, issue?, requested_by?, idempotency_key?)` | `POST /api/v1/tasks` (`lane` required) | `tasks:write` | opens a task: a thread in the project's queue on the board, labelled with its lane (and model), in the repository the project is registered with. A lane that is neither built in nor listed by an online worker is refused, naming the lanes that have one. With `plan: true` (the MCP tool, or `"plan": true` in the REST body) it is a planning task: a lane reads the repository and proposes tasks, and none of them is opened until the plan is approved, like any task in review ("Plans and reports" below). Returns `task_id` and the task's state |
+| `relay_task_get(task_id, requested_by?)` | `GET /api/v1/tasks/{id}` | `tasks:read` | the task with its state, lane, model, pull request (`pr_url`), hold and its reason, who holds the claim, result or reason, the usage rows relay's own authors wrote in its thread, and the latest notes there |
 | `relay_task_list(project?, state?, limit?)` | `GET /api/v1/tasks?project=&state=&lane=&limit=` | `tasks:read` | tasks oldest first, the order a queue is worked in. Default `state: "open"`: everything not done or closed, failed included. `state: "review"` is what waits for a decision |
+| `relay_standing(since_hours?)` | MCP only | `tasks:read` | how things stand, for "where were we?": the tasks that wait for a person, each with what it asks (`accept`, `release`, `merge`, `plan`, `read`, `outputs`, `requeue`), what is under way and on which worker, how many are queued, what finished in the last `since_hours` (default 24), the workers and plan meters, and what is wrong with the fleet, each problem with the command that fixes it. Each list holds up to 20 tasks; `counts` is of all of them. `text` is the same summary as plain lines, the ones `relay status` prints. Titles, names and reasons in it are other people's and machines' words, each one quoted line (`docs/OFFICE.md`) |
+| `relay_wall_show(assets[], mode?, note?)` | MCP only | `assets:write` | put up to four assets on the wall, the site's `/wall` page on a screen across the room: `mode: "add"` keeps what is up (and its line of note), `note` is one line under them, an empty list clears it back to the status. It is a write, since it changes what a screen shows. An `html` or `pdf` asset goes up only once a person approved it; a picture, a video or a sound file goes up whatever its review status. The wall names who changed it last (`bot:<token name>`), each change is a `wall.shown` or `wall.cleared` row in the feed, and the stage ends 4 hours after its last change (`docs/OFFICE.md`) |
 | `relay_task_approve(id)` | `POST /api/v1/tasks/{id}/approve` | `tasks:decide` | approve a task in review: relay squash-merges its pull request through GitHub, deletes the branch and completes the task; a task whose deliverable is its attached outputs or a report is completed with no merge, and approving a task held for a plan opens the plan's tasks as the approver and completes it. Only the pull request the runner's hold names is merged, and only when its branch is the task's own. GitHub's refusal comes back as an error and the task stays in review. A bot never approves a task it opened (403). The deployment must be able to settle the task on the board, which is checked before anything merges (403 without the `--site-project` grant). A task whose own pull request is already merged is finished from any open state, and an approval that finds the task already completed by GitHub's delivery is a success |
 | `relay_task_request_changes(id, note)` | `POST /api/v1/tasks/{id}/request-changes` | `tasks:write` | send it back: the note goes in the task's thread and as a comment on the pull request, and the task is `queued`; the next run reads the thread and pushes to the same branch and pull request |
 | `relay_task_requeue(id, lane?, model?)` | `POST /api/v1/tasks/{id}/requeue` (`"model": null` goes back to the lane's default) | `tasks:write` | put a failed, held or blocked task back in the queue, optionally on another lane or model; the next run starts over from the base branch. A running task is refused with who holds it |
@@ -228,7 +230,7 @@ The board keeps a task's state; relay shows one word for it. Nothing is cached: 
 | `queued` | ready for a worker that serves its lane: new, sent back with a note, or requeued |
 | `running` | a worker holds it and the lane is working in a fresh clone; `claim` says who and until when |
 | `review` | the pull request (`pr_url`), the outputs, a report or a plan is there and waits for a decision; `hold.kind` is `awaiting_review` or `awaiting_plan` |
-| `held` | the injection gate flagged the text; `hold.reason` says what it saw. No worker runs it until a release |
+| `held` | the injection gate flagged the text (`hold.kind` is `gate`; `hold.reason` says what it saw), or the task is a request nobody has accepted (`awaiting_accept`; `requested_by` says who asked). No worker runs it until a release |
 | `blocked` | held for another reason: an eval step is looking at the work, or the board holds a task whose text someone else edited |
 | `done` | merged, by an approval or on GitHub, or its outputs were approved, its report read, or its plan approved; `result` says which |
 | `failed` | a worker gave up; `reason` says why. A requeue retries it |
@@ -238,6 +240,21 @@ So "what is happening with my tasks" is `relay_task_list(state: "review")`: the 
 its `pr_url`. `relay_task_list(state: "held")` is what the injection gate stopped: tell the person what the hold's
 reason says and let them decide; a chat bot that relays it ("task held: <reason>") and calls `relay_task_release`
 only after a person said so is the intended shape. A task no worker picks up stays `queued`.
+
+**Requests.** A bot that takes asks from people who do not operate this relay (a collaborator on a repository, a
+customer in a chat) passes `requested_by` to `relay_task_create`: `<channel>:<name>`, such as `github:octocat`, and
+optionally `issue` (`owner/name#n`, which must be in the project's repository; with it, `project` may be left out
+and relay uses the project registered for that repository). The task is then a request. relay opens it `held` with
+`hold.kind` `awaiting_accept`, refuses `base`, `needs` and `model` on it and a text over 10,000 characters (the
+person who accepts it must be shown all of it), refuses to requeue it, and lets no bot release it:
+a signed-in person accepts it on the task's page, or the owner with `relay task release <id>`. `relay_task_get`
+with the same `requested_by` answers only for that requester's own tasks, with what the requester may be told
+(`state`, `waits_for`, `pr_url`, `reason` for a closed or failed one, and no notes, usage, hold text or worker),
+which is how such a bot reads a request back without being able to read anyone else's; a task that is not theirs is
+answered like one that does not exist. Creating a request returns the same view. The issue a request names is
+commented on and never closed. Requests are opened through the MCP tool; `POST /api/v1/tasks` has
+no such field, and the REST task object names who asked `requester`. Who asked must come from the channel the bot verified, never from
+the model's own arguments; relay's lead is the worked example (`apps/lead/agent/lib/requester.ts`).
 
 **There is no webhook to subscribe to.** A bot that wants to know when a task finished asks: `relay_task_get` for
 one task, `relay_task_list` for the ones in a state. The feed has the same turns as rows (`task.created`,
@@ -310,7 +327,9 @@ own Vercel project. It connects like any bot on this page, to `<site>/mcp` with 
 `tasks:read`, `tasks:write`, `memory:read`, `feed:read` and `events:write`, and it opens tasks from a
 person's ask, as a planning task when the work needs breaking down. Its tool allowlist has no approve, release or
 close tool and none that writes memory, and its token has no scope for them (`tasks:decide`, `tokens:write`,
-`memory:write`), so relay's server refuses them whatever the lead asks. Its model calls are billed per token through Vercel AI Gateway, and it logs its own usage as
+`memory:write`), so relay's server refuses them whatever the lead asks. People other than its owner reach it on a
+GitHub issue through a GitHub App of its own, and what they ask for is opened as a request ("Requests" above), held
+until the owner accepts it. Its model calls are billed per token through Vercel AI Gateway, and it logs its own usage as
 `external.lead.usage` rows. Its token is an operator token minted by hand, since it keeps the token in an
 environment variable and cannot store a rotated one. `apps/lead/README.md` has the environment, the token and the
 deployment.

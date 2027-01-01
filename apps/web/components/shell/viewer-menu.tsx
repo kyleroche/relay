@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, Compass, KeyRound, LogOut, Monitor, Moon, Server, Sun, User } from "lucide-react";
+import { BookOpen, Compass, KeyRound, LogOut, Monitor, MonitorUp, Moon, Server, Sun, User } from "lucide-react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { GitHubMark } from "@/components/shell/github-mark";
@@ -66,6 +66,11 @@ export function ViewerMenu({ session }: { session: Session | null }) {
         <DropdownMenuItem asChild>
           <Link href="/workers">
             <Server /> Workers
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link href="/wall">
+            <MonitorUp /> Wall
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>

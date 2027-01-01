@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { fmtDims, fmtSize, Thumb } from "@/components/assets/asset-card";
 import { AssetViewer } from "@/components/assets/asset-viewer";
 import { ReviewControls } from "@/components/assets/review-controls";
+import { WallControls } from "@/components/assets/wall-controls";
 import { AssetStatusBadge } from "@/components/assets/status-badge";
 import { ActorChip } from "@/components/feed/actor-chip";
 import { Breadcrumb } from "@/components/ui/breadcrumb";
@@ -14,6 +15,7 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { getAsset } from "@/lib/data";
 import { fmtAgo, fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { readStage } from "@/lib/wall";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -28,9 +30,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function AssetPage({ params }: Props) {
   const { id } = await params;
-  const d = await getAsset(id);
+  const [d, stage] = await Promise.all([getAsset(id), readStage().catch(() => null)]);
   if (!d) notFound();
   const { asset, versions, task_url } = d;
+  const staged = stage?.assets ?? [];
   const now = Date.now();
   const dims = fmtDims(asset);
   const ref = asset.pr ? `PR #${asset.pr}` : asset.issue ? `issue #${asset.issue}` : null;
@@ -92,6 +95,7 @@ export default async function AssetPage({ params }: Props) {
 
         <aside className="flex flex-col gap-4">
           <ReviewControls asset={asset} />
+          <WallControls id={asset.id} onWall={staged.includes(asset.id)} others={staged.filter((x) => x !== asset.id).length} />
           {asset.review_note && (
             <div className={cn("rounded-md border p-3 text-sm", asset.status === "rejected" ? "border-bad/40 bg-bad/5" : "bg-card")}>
               <p className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
