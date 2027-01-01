@@ -9,13 +9,15 @@ overrides:
 # build scripts pnpm may run (pnpm 12 blocks the rest); esbuild downloads its binary in postinstall
 allowBuilds:
   esbuild: true
-# what a dependency may do besides run (pnpm 12.28): the ai and eve packages ship agent skills, which nothing here
-# installs
+# what a dependency may do besides run (pnpm 12.28): a package may ship an agent skill, which pnpm links into
+# .agents/skills and .claude/skills (untracked) once it is allowed here. eve's is: it sends an agent editing apps/lead
+# to the docs inside the installed eve. The ai package's is not: it tells an agent to reach for the AI SDK for any
+# model call, and relay's model calls go through a lane adapter (AGENTS.md, Conventions).
 permissions:
   ai:
     skills: false
   eve:
-    skills: false
+    skills: true
 # eve 1.34.1 is the fix for the advisories of 2027-01-01 (GHSA-m5vp-q3xq-jp2r and three more) and was taken the day
 # it was published, inside pnpm's release-age wait. Remove this entry at the next eve upgrade.
 minimumReleaseAgeExclude:
