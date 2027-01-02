@@ -377,12 +377,21 @@ What Grok Bot does, in the order it experiences it; no human types a token anywh
    and the board shows Concierge's profile as who did it. "Not yet, the toggle has no focus ring" Grok Bot can do
    itself: `relay_task_request_changes({id, note: "The toggle has no focus ring; match the one on /settings."})`.
    The note lands in the thread and on the PR, the task is queued, and the next run addresses it on the same PR.
-8. **Answer "where are we".** `relay_task_list({state: "review"})` and `relay_task_get(task_id)`; `pr_url` is the
-   thing to open, `last_result` what the lane said it did, `hold` why a task is not moving.
-9. **Leave a trace.** `relay_event_log({kind: "external.briefing", project: "site", summary: "Sent the morning brief: 2 in review, 1 failed", url: …})`.
-   It shows in the feed as `bot:oauth:grok-bot`, next to what the workers did.
-10. **Stay connected.** Every day `grant_type=refresh_token` gives a new pair. If the user revokes `oauth:grok-bot` on
+8. **Answer "where are we".** `relay_standing()` is the one call: what waits for the person and what each task asks
+   of them, what is under way and on which worker, what finished in the last day, and what is wrong with the workers.
+   Its `text` is the same summary as plain lines, the ones `relay status` prints and the wall shows, so a bot that
+   speaks reads those out (`docs/OFFICE.md`). For one task, `relay_task_get(task_id)`: `pr_url` is the thing to
+   open, `last_result` what the lane said it did, `hold` why a task is not moving.
+9. **Show it.** With `assets:write` among its scopes, `relay_wall_show({assets: ["<asset id>", "<asset id>"], note:
+   "the two variants"})` puts up to four assets from the library on the wall, the site's `/wall` page on a screen
+   across the room; an empty list puts the status back. This is how "show me the two jackets" is answered in a room.
+10. **Leave a trace.** `relay_event_log({kind: "external.briefing", project: "site", summary: "Sent the morning brief: 2 in review, 1 failed", url: …})`.
+    It shows in the feed as `bot:oauth:grok-bot`, next to what the workers did.
+11. **Stay connected.** Every day `grant_type=refresh_token` gives a new pair. If the user revokes `oauth:grok-bot` on
     the Access page (`/access`), the next call is `401` and the bot starts again at step 1; nothing else changes.
+
+A bot with a voice is this same bot. relay does not listen or speak: the bot asks, tells and shows with the calls
+above, and the decision stays a tap on the device in the person's hand (`<site>/hand`).
 
 ## Running a production
 
