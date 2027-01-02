@@ -104,6 +104,57 @@ opened through it, and one opened from a machine is settled from a machine (`doc
 the pages the board links to, `<site>/tasks/<id>` and `<site>/assets/<id>`. Nothing is installed on the tablet; add
 the site to its home screen if you want it to open like an app.
 
+### Keys
+
+The page has keys, so it works from a keyboard, and from a macro pad or any other device that sends keys to the
+page in front. Press `?` on the page for this list. "Turn the keys off" under the page stops it listening, and the
+browser remembers that.
+
+| Key | What it does |
+| --- | --- |
+| `J` `K`, or the arrow keys | Next, previous in the list that has the focus |
+| `1` to `6` | Focus that item in the list |
+| `H` `L` | The task list, the wall's remote |
+| `G` | Top of the task list |
+| `Enter` | Open the focused task or asset |
+| `A` | Approve: merge, approve the plan, mark as read or approve outputs. Two presses |
+| `C` | Request changes: opens the note |
+| `R` | Release a held task or accept a request. Two presses |
+| `Q` `X` | Requeue, close: each opens its sheet |
+| `S` `D` | Show the focused asset on the wall alone, add it beside what is up |
+| `0` | Clear the wall |
+| `[` `]` | Previous, next asset |
+| `,` `.` | Previous, next asset, shown on the wall: bind these to a dial to flip through renders |
+| `Shift` + `1` to `6` | Show that asset on the wall alone |
+| `?` | Show or hide the list of keys |
+
+**With a macro pad.** Bind each control to one of these keys in the pad's own software. Keys go to the window in
+front, so give relay a window of its own: install the site as an app (Safari: File, Add to Dock; Chrome: Install
+page as app) and open In hand in it; the installed app's icon also has In hand and Wall as shortcuts. Software
+that switches a pad's layer by the app in front can then be linked to that window, so the pad is relay's while it
+is in front. Bind a decision to a single key press: a macro that sends `A` twice, or `R` twice, makes every
+approval one press, which is what the second press is there to prevent.
+
+What a key can do is narrow on purpose:
+
+- **It moves the focus or clicks a button the page shows.** For a decision that is a button on the card with the
+  ring around it. The wall's own keys (`0`, `,` `.` and `Shift` with a digit) click the remote's Clear wall and Show
+  without a card being focused first. No key reaches an action any other way, so a disabled button stays disabled
+  and a task the site cannot settle still shows its command.
+- **A decision takes two presses of the key.** The first arms the button, which then says what the second will do.
+  It goes back when the focus moves to another card and by itself after a few seconds. Presses less than a quarter
+  of a second apart count as one, so press twice, not a double tap.
+- **One press, one action.** A key held down repeats only a move through a list. A key counts again once it has
+  come up.
+- **Words still take a sheet.** Send-back, requeue and close open theirs; the keys are left alone while a sheet or
+  a menu is open or you type in a field.
+- **`Enter` on a button or link that has the focus presses it**, as on any page. It opens the task only when the
+  card itself has the focus.
+
+Letters and punctuation are matched by the character typed, so they follow the keyboard's layout. On a layout
+where a digit takes `Shift`, the digit moves the focus and the show-by-slot keys are not available. The press is
+yours: it acts as whoever is signed in to the page.
+
 ## Where were we?
 
 One command and one tool give the wall's summary as text:

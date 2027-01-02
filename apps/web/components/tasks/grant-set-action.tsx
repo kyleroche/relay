@@ -4,7 +4,7 @@ import { KeyRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { grantSetAction, type TaskActionResult } from "@/app/tasks/actions";
-import { useArmed } from "@/components/tasks/use-armed";
+import { noRepeat, useArmed } from "@/components/tasks/use-armed";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -36,7 +36,7 @@ export function GrantSetAction({ taskId, set, canWrite }: { taskId: string; set:
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={grant} disabled={!canWrite || pending} onBlur={disarm} aria-label={confirm ? `Confirm: grant ${set} to this task` : `Grant ${set}`}>
+      <Button size="sm" variant="outline" onClick={grant} disabled={!canWrite || pending} onBlur={disarm} onKeyDown={noRepeat} aria-label={confirm ? `Confirm: grant ${set} to this task` : `Grant ${set}`}>
         <KeyRound className="size-3.5" aria-hidden="true" />
         {pending ? "Granting…" : confirm ? "Grant now" : "Grant"}
       </Button>

@@ -104,7 +104,7 @@ describe("handView", () => {
     }
   });
 
-  it("offers the assets worth showing, pending first, and keeps what is on the wall at the front", async () => {
+  it("offers the assets worth showing, pending first, in an order that showing one does not change", async () => {
     const idle = await handView();
     expect(idle.staged).toEqual([]);
     expect(idle.canAdd).toBe(false);
@@ -118,8 +118,9 @@ describe("handView", () => {
     const up = await handView();
     expect(up.staged.map((a) => a.id)).toEqual([TEASER, HERO]);
     expect(up.canAdd).toBe(true);
-    expect(up.assets.slice(0, 2).map((a) => a.id)).toEqual([TEASER, HERO]);
-    expect(new Set(up.assets.map((a) => a.id)).size).toBe(up.assets.length);
+    // stepping to the next asset and showing it must not send the list back to the one before
+    expect(up.assets.map((a) => a.id)).toEqual(idle.assets.map((a) => a.id));
+    expect(up.assets.map((a) => a.id)).toEqual(expect.arrayContaining([TEASER, HERO]));
   });
 
   it("shows a staged asset the list would leave out, and offers no Add once the stage is full", async () => {

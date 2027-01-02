@@ -35,11 +35,11 @@ export function StageButtons({ id, title, onWall, canAdd }: { id: string; title:
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex gap-1.5">
-        <Button size="lg" className="flex-1 px-3" disabled={pending} onClick={() => run(() => showOnWallAction(id, "replace"))} aria-label={`Show ${title} on the wall`}>
+        <Button size="lg" data-hand-key="s" className="flex-1 px-3" disabled={pending} onClick={() => run(() => showOnWallAction(id, "replace"))} aria-label={`Show ${title} on the wall`}>
           <MonitorUp aria-hidden="true" /> Show
         </Button>
         {canAdd && (
-          <Button size="lg" variant="outline" className="px-3" disabled={pending} onClick={() => run(() => showOnWallAction(id, "add"))} aria-label={`Add ${title} beside what is on the wall`}>
+          <Button size="lg" variant="outline" data-hand-key="d" className="px-3" disabled={pending} onClick={() => run(() => showOnWallAction(id, "add"))} aria-label={`Add ${title} beside what is on the wall`}>
             <Plus aria-hidden="true" /> Add
           </Button>
         )}
@@ -54,7 +54,7 @@ export function ClearWallButton() {
   const { pending, message, run } = useWall();
   return (
     <div className="flex flex-col items-end gap-1.5">
-      <Button size="lg" variant="outline" disabled={pending} onClick={() => run(clearWallAction)}>
+      <Button size="lg" variant="outline" data-hand-key="0" disabled={pending} onClick={() => run(clearWallAction)}>
         <MonitorX aria-hidden="true" /> Clear wall
       </Button>
       <Problem message={message} />

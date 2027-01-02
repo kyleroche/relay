@@ -4,7 +4,7 @@ import { ShieldCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { releaseTaskAction, type TaskActionResult } from "@/app/tasks/actions";
-import { useArmed } from "@/components/tasks/use-armed";
+import { noRepeat, useArmed } from "@/components/tasks/use-armed";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -38,7 +38,7 @@ export function ReleaseAction({ taskId, canWrite, request = false, size = "defau
 
   return (
     <>
-      <Button size={size} variant="outline" onClick={release} disabled={!canWrite || pending} onBlur={disarm} aria-label={confirm ? `Confirm: ${request ? "accept this request and send it" : "release this task"} to the queue` : request ? "Accept request" : "Release"}>
+      <Button size={size} variant="outline" data-hand-key="r" onClick={release} disabled={!canWrite || pending} onBlur={disarm} onKeyDown={noRepeat} aria-label={confirm ? `Confirm: ${request ? "accept this request and send it" : "release this task"} to the queue` : request ? "Accept request" : "Release"}>
         <ShieldCheck className="size-3.5" aria-hidden="true" />
         {pending ? (request ? "Accepting…" : "Releasing…") : confirm ? (request ? "Accept now" : "Release now") : request ? "Accept request" : "Release"}
       </Button>
